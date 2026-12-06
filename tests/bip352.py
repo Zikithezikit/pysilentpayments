@@ -16,6 +16,7 @@ from typing import Any
 VECTORS = Path(__file__).parent / "vectors"
 SOURCE = "bip352"
 VECTOR_FILE = "send_and_receive_test_vectors.json"
+SECRET_KEY_SIZE = 32
 
 
 @functools.cache
@@ -41,3 +42,26 @@ def load_reference() -> ModuleType:
     # reference.py imports its helper modules by bare name.
     sys.path.insert(0, str(directory()))
     return importlib.import_module("reference")
+
+
+def outpoint(txid: str, vout: int) -> bytes:
+    """Serialize an outpoint from a txid as the vectors and block explorers show it."""
+    reference = load_reference()
+    serialized: bytes = reference.COutPoint(hash=reference.deser_txid(txid), n=vout).serialize()
+    return serialized
+
+
+def secret_key(value: int) -> bytes:
+    """Return the 32-byte encoding of a secret key."""
+    return value.to_bytes(SECRET_KEY_SIZE, "big")
+
+
+def public_key(value: int) -> bytes:
+    """Return the compressed public key of a secret key, computed by the reference."""
+    compressed: bytes = (value * load_reference().G).to_bytes_compressed()
+    return compressed
+
+
+def group_order() -> int:
+    order: int = load_reference().GE.ORDER
+    return order

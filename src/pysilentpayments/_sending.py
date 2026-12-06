@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from . import _native
 from ._errors import InvalidArgumentError, InvalidTypeError, NoEligibleInputsError
+from ._outpoints import smallest_outpoint
 from ._validation import require_bytes_items
 
 # A recipient is a scan public key and a spend public key.
@@ -63,11 +64,7 @@ def create_outputs(
     `RecipientLimitError` if more than `K_MAX` recipients have the same scan
     public key, and `OutputCreationError` if the secret keys sum to zero.
     """
-    all_outpoints = require_bytes_items(
-        "outpoints", outpoints, _native.OUTPOINT_SIZE, _native.MAX_INPUTS
-    )
-    if not all_outpoints:
-        raise InvalidArgumentError("outpoints must not be empty")
+    smallest = smallest_outpoint(outpoints)
     taproot_keys = require_bytes_items(
         "taproot_secret_keys", taproot_secret_keys, _native.SECRET_KEY_SIZE, _native.MAX_INPUTS
     )
@@ -77,11 +74,10 @@ def create_outputs(
     recipient_keys = _require_recipients(recipients)
     if not taproot_keys and not plain_keys:
         raise NoEligibleInputsError("no secret key of an eligible input was given")
-    if len(taproot_keys) + len(plain_keys) > len(all_outpoints):
+    if len(taproot_keys) + len(plain_keys) > len(outpoints):
         raise InvalidArgumentError("there are more secret keys than outpoints")
-    # BIP-352, "Creating outputs": the smallest outpoint in byte order.
     outputs = _native.create_outputs(
-        min(all_outpoints), tuple(taproot_keys), tuple(plain_keys), recipient_keys
+        smallest, tuple(taproot_keys), tuple(plain_keys), recipient_keys
     )
     return [
         outputs[offset : offset + _native.XONLY_PUBKEY_SIZE]

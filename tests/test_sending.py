@@ -37,26 +37,6 @@ Recipient = tuple[bytes, bytes]
 Arguments = tuple[list[bytes], list[bytes], list[bytes], list[Recipient]]
 
 
-def outpoint(txid: str, vout: int) -> bytes:
-    reference = bip352.load_reference()
-    serialized: bytes = reference.COutPoint(hash=reference.deser_txid(txid), n=vout).serialize()
-    return serialized
-
-
-def secret_key(value: int) -> bytes:
-    return value.to_bytes(_native.SECRET_KEY_SIZE, "big")
-
-
-def public_key(value: int) -> bytes:
-    compressed: bytes = (value * bip352.load_reference().G).to_bytes_compressed()
-    return compressed
-
-
-def group_order() -> int:
-    order: int = bip352.load_reference().GE.ORDER
-    return order
-
-
 def sending_arguments(sending: dict[str, Any]) -> Arguments:
     """Turn the `given` of a sending vector into the arguments of create_outputs."""
     reference = bip352.load_reference()
@@ -64,7 +44,7 @@ def sending_arguments(sending: dict[str, Any]) -> Arguments:
     taproot_keys: list[bytes] = []
     plain_keys: list[bytes] = []
     for vin in sending["vin"]:
-        outpoints.append(outpoint(vin["txid"], vin["vout"]))
+        outpoints.append(bip352.outpoint(vin["txid"], vin["vout"]))
         witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
         script_pubkey = bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"])
         pubkey = sp.extract_input_pubkey(
@@ -140,8 +120,8 @@ def test_the_group_limit_is_k_max(k_max_send: Arguments) -> None:
 def test_the_group_limit_counts_recipients_with_the_same_scan_key(k_max_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, recipients = k_max_send
     scan_pubkey, spend_pubkey = recipients[0]
-    other_spend: Recipient = (scan_pubkey, public_key(5))
-    other_scan: Recipient = (public_key(6), spend_pubkey)
+    other_spend: Recipient = (scan_pubkey, bip352.public_key(5))
+    other_scan: Recipient = (bip352.public_key(6), spend_pubkey)
     half = (sp.K_MAX + 1) // 2
 
     # Another spend key, as a labeled address has, is the same group.
@@ -160,7 +140,7 @@ def test_the_group_limit_counts_recipients_with_the_same_scan_key(k_max_send: Ar
 
 def test_outputs_come_in_the_order_of_the_recipients(simple_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, (first,) = simple_send
-    second: Recipient = (public_key(5), public_key(6))
+    second: Recipient = (bip352.public_key(5), bip352.public_key(6))
     mixed = sp.create_outputs(outpoints, taproot_keys, plain_keys, [first, second, first])
     first_group = sp.create_outputs(outpoints, taproot_keys, plain_keys, [first, first])
     (second_group,) = sp.create_outputs(outpoints, taproot_keys, plain_keys, [second])
@@ -186,7 +166,7 @@ def test_the_order_of_the_outpoints_does_not_matter(simple_send: Arguments) -> N
     assert sp.create_outputs([larger, *outpoints], taproot_keys, plain_keys, recipients) == expected
 
 
-secret_keys = st.integers(min_value=1, max_value=group_order() - 1).map(secret_key)
+secret_keys = st.integers(min_value=1, max_value=bip352.group_order() - 1).map(bip352.secret_key)
 outpoints_strategy = st.lists(st.binary(min_size=OUTPOINT_SIZE, max_size=OUTPOINT_SIZE), max_size=2)
 
 
@@ -209,8 +189,8 @@ outpoints_strategy = st.lists(st.binary(min_size=OUTPOINT_SIZE, max_size=OUTPOIN
 # 6 * G has an odd Y: as a taproot key it counts negated, and the two cancel.
 @example(
     inputs=[
-        (secret_key(6), False, bytes(OUTPOINT_SIZE)),
-        (secret_key(6), True, bytes([1]) * OUTPOINT_SIZE),
+        (bip352.secret_key(6), False, bytes(OUTPOINT_SIZE)),
+        (bip352.secret_key(6), True, bytes([1]) * OUTPOINT_SIZE),
     ],
     other_outpoints=[],
     recipient_numbers=[(1, 4)],
@@ -222,7 +202,9 @@ def test_agrees_with_the_reference(
 ) -> None:
     reference = bip352.load_reference()
     outpoints = [*other_outpoints, *(input_outpoint for _, _, input_outpoint in inputs)]
-    recipients = [(public_key(scan), public_key(spend)) for scan, spend in recipient_numbers]
+    recipients = [
+        (bip352.public_key(scan), bip352.public_key(spend)) for scan, spend in recipient_numbers
+    ]
 
     reference_outpoints = []
     for serialized in outpoints:
@@ -267,10 +249,10 @@ def test_the_largest_transaction_is_accepted() -> None:
     recipients: list[Recipient] = []
     for group in range(full_groups + 1):
         size = sp.K_MAX if group < full_groups else rest
-        recipients.extend([(public_key(group + 1), public_key(2))] * size)
+        recipients.extend([(bip352.public_key(group + 1), bip352.public_key(2))] * size)
     assert len(recipients) == MAX_RECIPIENTS
-    taproot_keys = [secret_key(3)] * (MAX_INPUTS // 2)
-    plain_keys = [secret_key(4)] * (MAX_INPUTS - len(taproot_keys))
+    taproot_keys = [bip352.secret_key(3)] * (MAX_INPUTS // 2)
+    plain_keys = [bip352.secret_key(4)] * (MAX_INPUTS - len(taproot_keys))
     outpoints = [bytes(OUTPOINT_SIZE)] * MAX_INPUTS
 
     outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
@@ -281,7 +263,7 @@ def test_the_largest_transaction_is_accepted() -> None:
     with pytest.raises(sp.InvalidArgumentError, match="outpoints must have at most 24390 items"):
         sp.create_outputs([*outpoints, outpoints[0]], taproot_keys, plain_keys, recipients)
     for name in ("taproot_secret_keys", "plain_secret_keys"):
-        too_many = [secret_key(3)] * (MAX_INPUTS + 1)
+        too_many = [bip352.secret_key(3)] * (MAX_INPUTS + 1)
         arguments = (too_many, []) if name.startswith("taproot") else ([], too_many)
         with pytest.raises(sp.InvalidArgumentError, match=f"{name} must have at most 24390"):
             sp.create_outputs(outpoints, *arguments, recipients)
@@ -305,25 +287,27 @@ def test_no_secret_key_means_no_eligible_input(simple_send: Arguments) -> None:
 def test_keys_that_sum_to_zero_give_no_outputs(simple_send: Arguments) -> None:
     outpoints, _, _, recipients = simple_send
     key = 0x1234
-    negated_key = group_order() - key
+    negated_key = bip352.group_order() - key
     with pytest.raises(sp.OutputCreationError, match="the input keys sum to zero") as raised:
-        sp.create_outputs(outpoints, [], [secret_key(key), secret_key(negated_key)], recipients)
-    assert secret_key(key).hex() not in str(raised.value)
+        sp.create_outputs(
+            outpoints, [], [bip352.secret_key(key), bip352.secret_key(negated_key)], recipients
+        )
+    assert bip352.secret_key(key).hex() not in str(raised.value)
     # A taproot key counts with the sign that gives its point an even Y. So a
     # key whose point has an odd Y cancels itself when it is also a plain key,
-    odd = next(k for k in range(1, 20) if public_key(k)[0] == ODD_Y_PREFIX)
+    odd = next(k for k in range(1, 20) if bip352.public_key(k)[0] == ODD_Y_PREFIX)
     with pytest.raises(sp.OutputCreationError, match="the input keys sum to zero"):
-        sp.create_outputs(outpoints, [secret_key(odd)], [secret_key(odd)], recipients)
+        sp.create_outputs(outpoints, [bip352.secret_key(odd)], [bip352.secret_key(odd)], recipients)
     # and a taproot key and its negation add up to twice one of them.
     assert sp.create_outputs(
-        outpoints, [secret_key(key), secret_key(negated_key)], [], recipients
-    ) == sp.create_outputs(outpoints, [secret_key(key)] * 2, [], recipients)
+        outpoints, [bip352.secret_key(key), bip352.secret_key(negated_key)], [], recipients
+    ) == sp.create_outputs(outpoints, [bip352.secret_key(key)] * 2, [], recipients)
 
 
 def test_secret_keys_out_of_range_are_refused(simple_send: Arguments) -> None:
     outpoints, _, good_keys, recipients = simple_send
-    for out_of_range in (0, group_order(), group_order() + 1, 2**256 - 1):
-        bad_key = secret_key(out_of_range)
+    for out_of_range in (0, bip352.group_order(), bip352.group_order() + 1, 2**256 - 1):
+        bad_key = bip352.secret_key(out_of_range)
         for taproot_keys, plain_keys in (([bad_key], good_keys[:1]), (good_keys[:1], [bad_key])):
             with pytest.raises(
                 sp.InvalidKeyError, match="secret key is zero or not below"
