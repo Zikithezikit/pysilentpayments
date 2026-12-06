@@ -10,6 +10,10 @@ TWEAK_SIZE: int = 32
 
 MAX_ADDRESS_LENGTH: int = 1023
 
+MAX_SCRIPT_SIZE: int = 10000
+
+MAX_WITNESS_SIZE: int = 4000000
+
 def version() -> str:
     """Version of the package this module was built from."""
 
@@ -24,3 +28,9 @@ def create_label(scan_key: bytes, m: int) -> tuple[bytes, bytes]:
 
 def create_labeled_spend_pubkey(spend_pubkey: bytes, label: bytes) -> bytes:
     """Add a label to the spend public key."""
+
+def extract_input_pubkey(script_sig: bytes, script_pubkey: bytes, witness_items: int, witness_last: bytes, witness_second_last: bytes) -> bytes | None:
+    """Return the public key an input adds to the shared secret, or None."""
+
+def spends_future_segwit(script_pubkey: bytes) -> bool:
+    """True if the script is a witness program with a version above 1."""

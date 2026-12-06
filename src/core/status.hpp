@@ -22,6 +22,9 @@ enum class Status : std::uint8_t {
     AddressPrefix,
     AddressVersion,
     AddressPayload,
+    // The control block of a taproot script path spend has a size that
+    // BIP-341 does not allow.
+    InvalidControlBlock,
     RandomnessUnavailable,
     Internal,
 };

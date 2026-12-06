@@ -4,6 +4,8 @@ Every public function calls these before it hands anything to the compiled
 module, so a caller's mistake surfaces as a typed error here.
 """
 
+from collections.abc import Sequence
+
 from ._errors import InvalidArgumentError, InvalidTypeError
 
 UINT32_MAX = 2**32 - 1
@@ -15,6 +17,29 @@ def require_bytes(name: str, value: object, length: int) -> bytes:
         raise InvalidTypeError(f"{name} must be bytes, not {type(value).__name__}")
     if len(value) != length:
         raise InvalidArgumentError(f"{name} must be {length} bytes long")
+    return value
+
+
+def require_bytes_at_most(name: str, value: object, max_length: int) -> bytes:
+    """Return `value` if it is a `bytes` object of at most `max_length` bytes."""
+    if not isinstance(value, bytes):
+        raise InvalidTypeError(f"{name} must be bytes, not {type(value).__name__}")
+    if len(value) > max_length:
+        raise InvalidArgumentError(f"{name} must be at most {max_length} bytes long")
+    return value
+
+
+def require_bytes_sequence(name: str, value: object, max_size: int) -> Sequence[bytes]:
+    """Return `value` if it is a list or tuple of `bytes`.
+
+    `max_size` bounds both the number of items and the length of each.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise InvalidTypeError(f"{name} must be a list or tuple, not {type(value).__name__}")
+    if len(value) > max_size:
+        raise InvalidArgumentError(f"{name} must have at most {max_size} items")
+    for index, item in enumerate(value):
+        require_bytes_at_most(f"{name}[{index}]", item, max_size)
     return value
 
 

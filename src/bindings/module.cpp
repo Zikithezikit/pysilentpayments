@@ -9,12 +9,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include <nanobind/nanobind.h>
+// The type caster that lets a function return std::optional.
+#include <nanobind/stl/optional.h>  // NOLINT(misc-include-cleaner)
 
 #include "core/address.hpp"
 #include "core/context.hpp"
+#include "core/inputs.hpp"
 #include "core/labels.hpp"
 #include "core/limits.hpp"
 #include "core/secure.hpp"
@@ -62,6 +67,9 @@ Error describe(sp::Status status) noexcept {
         case sp::Status::AddressPayload:
             return {.type = "InvalidAddressError",
                     .message = "address does not carry two 33-byte public keys"};
+        case sp::Status::InvalidControlBlock:
+            return {.type = "InvalidInputError",
+                    .message = "taproot control block has an invalid size"};
         case sp::Status::Ok:
         case sp::Status::RandomnessUnavailable:
         case sp::Status::Internal:
@@ -177,6 +185,65 @@ nb::bytes create_labeled_spend_pubkey(const nb::bytes& spend_pubkey, const nb::b
     return to_bytes(labeled);
 }
 
+// Appends a copy of `value` to `buffer` and returns the view of the copy.
+// `buffer` must have the capacity already, so that earlier views stay valid.
+std::span<const std::uint8_t> append_copy(std::vector<std::uint8_t>& buffer,
+                                          const nb::bytes& value) {
+    const std::size_t offset = buffer.size();
+    if (buffer.capacity() - offset < value.size()) {
+        throw_status(sp::Status::Internal);
+    }
+    const std::span<const std::uint8_t> bytes(static_cast<const std::uint8_t*>(value.data()),
+                                              value.size());
+    buffer.insert(buffer.end(), bytes.begin(), bytes.end());
+    return std::span<const std::uint8_t>(buffer).subspan(offset);
+}
+
+std::optional<nb::bytes> extract_input_pubkey(const nb::bytes& script_sig,
+                                              const nb::bytes& script_pubkey,
+                                              std::size_t witness_items,
+                                              const nb::bytes& witness_last,
+                                              const nb::bytes& witness_second_last) {
+    if (script_sig.size() > sp::MAX_SCRIPT_SIZE || script_pubkey.size() > sp::MAX_SCRIPT_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (witness_last.size() > sp::MAX_WITNESS_SIZE ||
+        witness_second_last.size() > sp::MAX_WITNESS_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    // The one allocation of this call: the four byte strings, back to back.
+    std::vector<std::uint8_t> buffer;
+    buffer.reserve(script_sig.size() + script_pubkey.size() + witness_last.size() +
+                   witness_second_last.size());
+    sp::InputView input;
+    input.script_sig = append_copy(buffer, script_sig);
+    input.script_pubkey = append_copy(buffer, script_pubkey);
+    input.witness_items = witness_items;
+    input.witness_last = append_copy(buffer, witness_last);
+    input.witness_second_last = append_copy(buffer, witness_second_last);
+    sp::InputKey key;
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::extract_input_key(input, key);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    if (!key.found) {
+        return std::nullopt;
+    }
+    return to_bytes(key.key);
+}
+
+bool spends_future_segwit(const nb::bytes& script_pubkey) {
+    if (script_pubkey.size() > sp::MAX_SCRIPT_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const auto* data = static_cast<const std::uint8_t*>(script_pubkey.data());
+    return sp::spends_future_segwit(std::span<const std::uint8_t>(data, script_pubkey.size()));
+}
+
 const char* version() noexcept {
     return PYSP_VERSION;
 }
@@ -188,6 +255,8 @@ void add_constants(nb::module_& m) {
     m.attr("LABEL_SIZE") = sp::LABEL_SIZE;
     m.attr("TWEAK_SIZE") = sp::TWEAK_SIZE;
     m.attr("MAX_ADDRESS_LENGTH") = sp::MAX_ADDRESS_LENGTH;
+    m.attr("MAX_SCRIPT_SIZE") = sp::MAX_SCRIPT_SIZE;
+    m.attr("MAX_WITNESS_SIZE") = sp::MAX_WITNESS_SIZE;
 }
 
 }  // namespace
@@ -207,4 +276,9 @@ NB_MODULE(_native, m) {
           "Return (label, label_tweak) for the scan key and the integer m.");
     m.def("create_labeled_spend_pubkey", &create_labeled_spend_pubkey, "spend_pubkey"_a, "label"_a,
           "Add a label to the spend public key.");
+    m.def("extract_input_pubkey", &extract_input_pubkey, "script_sig"_a, "script_pubkey"_a,
+          "witness_items"_a, "witness_last"_a, "witness_second_last"_a,
+          "Return the public key an input adds to the shared secret, or None.");
+    m.def("spends_future_segwit", &spends_future_segwit, "script_pubkey"_a,
+          "True if the script is a witness program with a version above 1.");
 }
