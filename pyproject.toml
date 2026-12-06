@@ -82,7 +82,7 @@ filterwarnings = ["error"]
 xfail_strict = true
 
 [tool.mypy]
-files = ["src/pysilentpayments", "tests", "tools", "scripts"]
+files = ["src/pysilentpayments", "tests", "tools", "scripts", "examples"]
 mypy_path = "src"
 strict = true
 # The downloaded BIP reference code is upstream's, not ours.
@@ -120,3 +120,6 @@ ignore = [
 # with a fixed argument list.
 "scripts/**" = ["T201", "INP001", "D1", "S603", "S607"]
 "tools/**" = ["T201", "INP001", "D1"]
+# The examples are the README's code: they print, assert what they show, and
+# are not importable packages.
+"examples/**" = ["T201", "S101", "INP001", "D1"]
