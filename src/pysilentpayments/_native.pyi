@@ -22,6 +22,10 @@ MAX_INPUTS: int = 24390
 
 MAX_RECIPIENTS: int = 23255
 
+MAX_TAPROOT_OUTPUTS: int = 23255
+
+MAX_LABELS: int = 1000000
+
 def version() -> str:
     """Version of the package this module was built from."""
 
@@ -46,4 +50,9 @@ def spends_future_segwit(script_pubkey: bytes) -> bool:
 def create_outputs(smallest_outpoint: bytes, taproot_keys: tuple[bytes, ...], plain_keys: tuple[bytes, ...], recipients: bytes) -> bytes:
     """
     Return the output keys for the recipients, 32 bytes each, back to back.
+    """
+
+def scan_outputs(smallest_outpoint: bytes, input_pubkeys: bytes, outputs: bytes, scan_key: bytes, spend_pubkey: bytes, labels: bytes, label_tweaks: tuple[bytes, ...]) -> list[tuple[bytes, bytes, bytes | None]]:
+    """
+    Return (output, tweak, label) for each output that belongs to the recipient.
     """

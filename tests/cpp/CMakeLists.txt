@@ -17,6 +17,7 @@ add_executable(core_tests
   test_inputs.cpp
   test_labels.cpp
   test_os_random.cpp
+  test_receiver.cpp
   test_secure.cpp
   test_sender.cpp
 )

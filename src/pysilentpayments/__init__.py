@@ -17,6 +17,7 @@ from ._errors import (
 from ._inputs import extract_input_pubkey, spends_future_segwit
 from ._labels import CHANGE_LABEL_M, create_label, create_labeled_spend_pubkey
 from ._native import K_MAX, MAX_ADDRESS_LENGTH, version
+from ._receiving import scan_outputs
 from ._sending import create_outputs
 
 __version__ = version()
@@ -45,5 +46,6 @@ __all__ = [
     "decode_address",
     "encode_address",
     "extract_input_pubkey",
+    "scan_outputs",
     "spends_future_segwit",
 ]

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <ranges>
 #include <span>
 #include <type_traits>
 
@@ -19,6 +20,7 @@
 #include "core/labels.hpp"
 #include "core/limits.hpp"
 #include "core/os_random.hpp"
+#include "core/receiver.hpp"
 #include "core/secure.hpp"
 #include "core/sender.hpp"
 #include "core/status.hpp"
@@ -173,7 +175,7 @@ inline constexpr std::size_t SCRATCH_PER_RECIPIENT =
     sizeof(secp256k1_xonly_pubkey) + sizeof(secp256k1_xonly_pubkey*);
 // Each of the seven arrays may start with padding.
 inline constexpr std::size_t SENDER_ARRAYS = 7;
-inline constexpr std::size_t SCRATCH_PADDING = SENDER_ARRAYS * alignof(std::max_align_t);
+inline constexpr std::size_t SENDER_SCRATCH_PADDING = SENDER_ARRAYS * alignof(std::max_align_t);
 // The scratch of the largest call fits in a size_t with room to spare.
 static_assert(MAX_INPUTS * (SCRATCH_PER_TAPROOT_KEY + SCRATCH_PER_PLAIN_KEY) < SIZE_MAX / 4);
 static_assert(MAX_RECIPIENTS * SCRATCH_PER_RECIPIENT < SIZE_MAX / 4);
@@ -398,6 +400,281 @@ template <typename T>
     return Status::Ok;
 }
 
+// The arrays the two receiving functions of the library take, and the objects
+// their pointers lead to. All of it lives in the caller's scratch.
+struct ScanArrays {
+    std::span<secp256k1_pubkey> input_pubkeys;
+    std::span<const secp256k1_pubkey*> input_pubkey_ptrs;
+    // The outputs that are valid keys, and how many of them there are.
+    std::span<secp256k1_xonly_pubkey> outputs;
+    std::span<const secp256k1_xonly_pubkey*> output_ptrs;
+    std::size_t valid_outputs = 0;
+    std::span<secp256k1_silentpayments_found_output> found;
+    std::span<secp256k1_silentpayments_found_output*> found_ptrs;
+};
+
+struct ScanCounts {
+    std::size_t input_pubkeys = 0;
+    std::size_t outputs = 0;
+    std::size_t labels = 0;
+};
+
+inline constexpr std::size_t SCRATCH_PER_INPUT_PUBKEY =
+    sizeof(secp256k1_pubkey) + sizeof(const secp256k1_pubkey*);
+// The library wants a found-output object for every output it is given.
+inline constexpr std::size_t SCRATCH_PER_OUTPUT =
+    sizeof(secp256k1_xonly_pubkey) + sizeof(const secp256k1_xonly_pubkey*) +
+    sizeof(secp256k1_silentpayments_found_output) + sizeof(secp256k1_silentpayments_found_output*);
+inline constexpr std::size_t SCAN_ARRAYS = 6;
+inline constexpr std::size_t SCAN_SCRATCH_PADDING = SCAN_ARRAYS * alignof(std::max_align_t);
+static_assert(MAX_INPUTS * SCRATCH_PER_INPUT_PUBKEY < SIZE_MAX / 4);
+static_assert(MAX_TAPROOT_OUTPUTS * SCRATCH_PER_OUTPUT < SIZE_MAX / 4);
+// n_found_outputs is a uint32_t.
+static_assert(K_MAX <= UINT32_MAX);
+
+// The label table of one scan, for the lookup callback.
+struct LabelTable {
+    std::span<const std::uint8_t> labels;
+    std::span<const std::uint8_t> tweaks;
+
+    [[nodiscard]] LabelView label(std::size_t index) const noexcept {
+        return labels.subspan(index * LABEL_SIZE).first<LABEL_SIZE>();
+    }
+    [[nodiscard]] std::span<const std::uint8_t, TWEAK_SIZE> tweak(
+        std::size_t index) const noexcept {
+        return tweaks.subspan(index * TWEAK_SIZE).first<TWEAK_SIZE>();
+    }
+};
+
+// secp256k1_silentpayments_label_lookup: the tweak of a label, or null if the
+// label is not in the table. The table is in ascending order, which
+// check_label_table has made sure of.
+const unsigned char* lookup_label(const unsigned char* label33, const void* context) noexcept {
+    if (label33 == nullptr || context == nullptr) {
+        return nullptr;
+    }
+    const auto* table = static_cast<const LabelTable*>(context);
+    const LabelView wanted(label33, LABEL_SIZE);
+    const auto indices = std::views::iota(std::size_t{0}, table->labels.size() / LABEL_SIZE);
+    const auto position =
+        std::ranges::lower_bound(indices, wanted, std::ranges::lexicographical_compare,
+                                 [table](std::size_t index) { return table->label(index); });
+    if (position == indices.end()) {
+        return nullptr;
+    }
+    if (!std::ranges::equal(table->label(*position), wanted)) {
+        return nullptr;
+    }
+    return table->tweak(*position).data();
+}
+
+// The sizes of the lists must be whole numbers of items, and the counts
+// within the limits of a transaction.
+[[nodiscard]] Status count_scan_items(const ScanInputs& inputs, std::size_t found_size,
+                                      ScanCounts& counts) noexcept {
+    if (inputs.input_pubkeys.size() % COMPRESSED_PUBKEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    if (inputs.outputs.size() % XONLY_PUBKEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    if (inputs.labels.size() % LABEL_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    counts.input_pubkeys = inputs.input_pubkeys.size() / COMPRESSED_PUBKEY_SIZE;
+    counts.outputs = inputs.outputs.size() / XONLY_PUBKEY_SIZE;
+    counts.labels = inputs.labels.size() / LABEL_SIZE;
+    if (counts.input_pubkeys > MAX_INPUTS || counts.outputs > MAX_TAPROOT_OUTPUTS) {
+        return Status::InvalidLength;
+    }
+    if (counts.labels > MAX_LABELS) {
+        return Status::InvalidLength;
+    }
+    if (inputs.label_tweaks.size() != counts.labels * TWEAK_SIZE) {
+        return Status::InvalidLength;
+    }
+    if (found_size != max_found_outputs(counts.outputs) * FOUND_OUTPUT_SIZE) {
+        return Status::InvalidLength;
+    }
+    return Status::Ok;
+}
+
+[[nodiscard]] Status carve_scan_arrays(ScanArrays& arrays, const ScanCounts& counts,
+                                       std::span<std::uint8_t> scratch) noexcept {
+    arrays.input_pubkeys = carve<secp256k1_pubkey>(scratch, counts.input_pubkeys);
+    arrays.input_pubkey_ptrs = carve<const secp256k1_pubkey*>(scratch, counts.input_pubkeys);
+    if (arrays.input_pubkeys.size() != counts.input_pubkeys ||
+        arrays.input_pubkey_ptrs.size() != counts.input_pubkeys) {
+        return Status::InvalidLength;
+    }
+    arrays.outputs = carve<secp256k1_xonly_pubkey>(scratch, counts.outputs);
+    arrays.output_ptrs = carve<const secp256k1_xonly_pubkey*>(scratch, counts.outputs);
+    if (arrays.outputs.size() != counts.outputs || arrays.output_ptrs.size() != counts.outputs) {
+        return Status::InvalidLength;
+    }
+    arrays.found = carve<secp256k1_silentpayments_found_output>(scratch, counts.outputs);
+    arrays.found_ptrs = carve<secp256k1_silentpayments_found_output*>(scratch, counts.outputs);
+    if (arrays.found.size() != counts.outputs || arrays.found_ptrs.size() != counts.outputs) {
+        return Status::InvalidLength;
+    }
+    return Status::Ok;
+}
+
+// Parses the input public keys, and the outputs that are keys. BIP-352,
+// "Scanning", has the recipient look at taproot outputs; one whose key is not
+// the x coordinate of a point cannot be a silent payment and is left out.
+[[nodiscard]] Status parse_transaction_keys(const ScanInputs& inputs, ScanArrays& arrays) noexcept {
+    for (std::size_t i = 0; i < arrays.input_pubkeys.size(); ++i) {
+        const auto key = inputs.input_pubkeys.subspan(i * COMPRESSED_PUBKEY_SIZE)
+                             .first<COMPRESSED_PUBKEY_SIZE>();
+        if (!parse_pubkey(arrays.input_pubkeys[i], key)) {
+            return Status::InvalidPublicKey;
+        }
+        arrays.input_pubkey_ptrs[i] = &arrays.input_pubkeys[i];
+    }
+    arrays.valid_outputs = 0;
+    for (std::size_t i = 0; i < arrays.outputs.size(); ++i) {
+        const auto key = inputs.outputs.subspan(i * XONLY_PUBKEY_SIZE, XONLY_PUBKEY_SIZE);
+        secp256k1_xonly_pubkey& parsed = arrays.outputs[arrays.valid_outputs];
+        if (secp256k1_xonly_pubkey_parse(g_context.ctx, &parsed, key.data()) != 1) {
+            continue;
+        }
+        arrays.output_ptrs[arrays.valid_outputs] = &parsed;
+        arrays.found_ptrs[arrays.valid_outputs] = &arrays.found[arrays.valid_outputs];
+        ++arrays.valid_outputs;
+    }
+    return Status::Ok;
+}
+
+// libsecp256k1 v0.8.0 takes whatever tweak the lookup returns and reduces it
+// modulo the group order; later versions treat a tweak that is out of range
+// as an illegal argument. So every tweak is checked before a scan, and the
+// order of the labels, which the lookup relies on.
+[[nodiscard]] Status check_label_table(const LabelTable& table) noexcept {
+    const std::size_t count = table.labels.size() / LABEL_SIZE;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i > 0 && !std::ranges::lexicographical_compare(table.label(i - 1), table.label(i))) {
+            return Status::LabelsNotAscending;
+        }
+        if (secp256k1_ec_seckey_verify(g_context.ctx, table.tweak(i).data()) != 1) {
+            return Status::InvalidLabelTweak;
+        }
+    }
+    return Status::Ok;
+}
+
+// Writes the found outputs in the form receiver.hpp describes.
+[[nodiscard]] Status serialize_found(std::span<std::uint8_t> out, const ScanArrays& arrays,
+                                     std::size_t found_count) noexcept {
+    if (found_count > arrays.valid_outputs || found_count * FOUND_OUTPUT_SIZE > out.size()) {
+        return Status::Internal;
+    }
+    for (std::size_t i = 0; i < found_count; ++i) {
+        const secp256k1_silentpayments_found_output& found = arrays.found[i];
+        const auto item = out.subspan(i * FOUND_OUTPUT_SIZE, FOUND_OUTPUT_SIZE);
+        if (secp256k1_xonly_pubkey_serialize(g_context.ctx, item.data(), &found.output) != 1) {
+            return Status::Internal;
+        }
+        std::ranges::copy(found.tweak, item.subspan(XONLY_PUBKEY_SIZE).begin());
+        const auto label = item.last<LABEL_SIZE>();
+        if (found.found_with_label == 0) {
+            std::ranges::fill(label, std::uint8_t{0});
+            continue;
+        }
+        if (secp256k1_silentpayments_recipient_label_serialize(g_context.ctx, label.data(),
+                                                               &found.label) != 1) {
+            return Status::Internal;
+        }
+    }
+    return Status::Ok;
+}
+
+// Everything that can be refused is checked here, public data first and the
+// scan key last.
+[[nodiscard]] Status prepare_scan(const ScanInputs& inputs, const LabelTable& table,
+                                  ScanArrays& arrays, secp256k1_pubkey& spend_pubkey) noexcept {
+    if (const Status status = parse_transaction_keys(inputs, arrays); status != Status::Ok) {
+        return status;
+    }
+    if (!parse_pubkey(spend_pubkey, inputs.spend_pubkey)) {
+        return Status::InvalidPublicKey;
+    }
+    if (const Status status = check_label_table(table); status != Status::Ok) {
+        return status;
+    }
+    if (secp256k1_ec_seckey_verify(g_context.ctx, inputs.scan_key.data()) != 1) {
+        return Status::InvalidSecretKey;
+    }
+    return Status::Ok;
+}
+
+// The two library calls of a scan. `found_count` stays zero for a transaction
+// that is not a silent payment.
+[[nodiscard]] Status run_scan(const ScanInputs& inputs, const LabelTable& table,
+                              const ScanArrays& arrays, const secp256k1_pubkey& spend_pubkey,
+                              std::size_t& found_count) noexcept {
+    if (arrays.input_pubkeys.empty() || arrays.valid_outputs == 0) {
+        return Status::Ok;
+    }
+    // BIP-352, "Scanning": A = A_1 + ... + A_n and input_hash. A taproot key
+    // comes as a compressed key with an even Y, which is the point its x-only
+    // form stands for, so every key goes in as a full public key. This fails
+    // if the keys sum to the point at infinity.
+    secp256k1_silentpayments_prevouts_summary summary{};
+    if (secp256k1_silentpayments_recipient_prevouts_summary_create(
+            g_context.ctx, &summary, inputs.smallest_outpoint.data(), nullptr, 0,
+            arrays.input_pubkey_ptrs.data(), arrays.input_pubkey_ptrs.size()) != 1) {
+        return Status::Ok;
+    }
+    const bool with_labels = !table.labels.empty();
+    std::uint32_t found = 0;
+    // The arguments were checked by prepare_scan. What is left to fail is a
+    // hash that is not a valid scalar, or an output tweak that cancels the
+    // spend key: neither happens by chance, and nobody else picks the keys.
+    if (secp256k1_silentpayments_recipient_scan_outputs(
+            g_context.ctx, arrays.found_ptrs.data(), &found, arrays.output_ptrs.data(),
+            arrays.valid_outputs, inputs.scan_key.data(), &summary, &spend_pubkey,
+            with_labels ? lookup_label : nullptr, with_labels ? &table : nullptr) != 1) {
+        return Status::Internal;
+    }
+    found_count = found;
+    return Status::Ok;
+}
+
+// The part of scan_outputs that talks to the library. The caller wipes the
+// scratch, and the found outputs when this fails.
+[[nodiscard]] Status find_outputs(const ScanInputs& inputs, std::span<std::uint8_t> found,
+                                  std::size_t& found_count,
+                                  std::span<std::uint8_t> scratch) noexcept {
+    ScanCounts counts;
+    if (const Status status = count_scan_items(inputs, found.size(), counts);
+        status != Status::Ok) {
+        return status;
+    }
+    ScanArrays arrays;
+    if (const Status status = carve_scan_arrays(arrays, counts, scratch); status != Status::Ok) {
+        return status;
+    }
+    const LabelTable table{.labels = inputs.labels, .tweaks = inputs.label_tweaks};
+    const CallGuard guard;
+    secp256k1_pubkey spend_pubkey{};
+    if (const Status status = prepare_scan(inputs, table, arrays, spend_pubkey);
+        status != Status::Ok) {
+        return status;
+    }
+    if (const Status status = run_scan(inputs, table, arrays, spend_pubkey, found_count);
+        status != Status::Ok) {
+        return status;
+    }
+    if (const Status status = serialize_found(found, arrays, found_count); status != Status::Ok) {
+        return status;
+    }
+    if (!guard.clean()) {
+        return Status::Internal;
+    }
+    return Status::Ok;
+}
+
 }  // namespace
 
 Status check_public_key(PublicKeyView key) noexcept {
@@ -469,7 +746,7 @@ std::size_t sender_scratch_size(std::size_t input_keys, std::size_t recipients) 
         return 0;
     }
     return (input_keys * std::max(SCRATCH_PER_TAPROOT_KEY, SCRATCH_PER_PLAIN_KEY)) +
-           (recipients * SCRATCH_PER_RECIPIENT) + SCRATCH_PADDING;
+           (recipients * SCRATCH_PER_RECIPIENT) + SENDER_SCRATCH_PADDING;
 }
 
 Status create_outputs(const SenderInputs& inputs, std::span<std::uint8_t> outputs,
@@ -482,6 +759,34 @@ Status create_outputs(const SenderInputs& inputs, std::span<std::uint8_t> output
     secure_wipe(scratch);
     if (status != Status::Ok) {
         secure_wipe(outputs);
+        return status;
+    }
+    return Status::Ok;
+}
+
+std::size_t scan_scratch_size(std::size_t input_pubkeys, std::size_t outputs) noexcept {
+    if (input_pubkeys > MAX_INPUTS) {
+        return 0;
+    }
+    if (outputs > MAX_TAPROOT_OUTPUTS) {
+        return 0;
+    }
+    return (input_pubkeys * SCRATCH_PER_INPUT_PUBKEY) + (outputs * SCRATCH_PER_OUTPUT) +
+           SCAN_SCRATCH_PADDING;
+}
+
+Status scan_outputs(const ScanInputs& inputs, std::span<std::uint8_t> found,
+                    std::size_t& found_count, std::span<std::uint8_t> scratch) noexcept {
+    found_count = 0;
+    if (g_context.ctx == nullptr) {
+        return Status::Internal;
+    }
+    const Status status = find_outputs(inputs, found, found_count, scratch);
+    // The found-output objects in the scratch hold the tweaks.
+    secure_wipe(scratch);
+    if (status != Status::Ok) {
+        secure_wipe(found);
+        found_count = 0;
         return status;
     }
     return Status::Ok;
