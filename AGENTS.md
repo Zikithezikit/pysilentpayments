@@ -31,7 +31,7 @@ These apply to secret keys (input keys, the scan key, the spend key), sums and n
 
 ## Python rules
 
-- Every public function validates its arguments before it calls the binding and raises one of the package's typed exceptions, never a bare `Exception`.
+- Every public function validates its arguments before it calls the binding and raises one of the package's typed exceptions, never a bare `Exception`. The exceptions live in `_errors.py` under `SilentPaymentsError`; the checks are the `require_*` functions of `_validation.py`.
 - Keep `__all__` and `src/pysilentpayments/_native.pyi` in sync with the code. The stub is generated: `python -m nanobind.stubgen -q -m pysilentpayments._native -o src/pysilentpayments/_native.pyi`. `tests/test_stub.py` fails when it is stale.
 - Use the BIP's terms for names (scan key, spend key, label, tweak, outpoint).
 

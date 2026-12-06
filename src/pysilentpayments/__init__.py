@@ -1,7 +1,36 @@
 """Bitcoin Silent Payments (BIP-352) on top of libsecp256k1."""
 
-from ._native import K_MAX, version
+from ._address import HRP_MAINNET, HRP_TESTNET, decode_address, encode_address
+from ._errors import (
+    InternalError,
+    InvalidAddressError,
+    InvalidArgumentError,
+    InvalidKeyError,
+    InvalidLabelError,
+    InvalidTypeError,
+    SilentPaymentsError,
+)
+from ._labels import CHANGE_LABEL_M, create_label, create_labeled_spend_pubkey
+from ._native import K_MAX, MAX_ADDRESS_LENGTH, version
 
 __version__ = version()
 
-__all__ = ["K_MAX", "__version__"]
+__all__ = [
+    "CHANGE_LABEL_M",
+    "HRP_MAINNET",
+    "HRP_TESTNET",
+    "K_MAX",
+    "MAX_ADDRESS_LENGTH",
+    "InternalError",
+    "InvalidAddressError",
+    "InvalidArgumentError",
+    "InvalidKeyError",
+    "InvalidLabelError",
+    "InvalidTypeError",
+    "SilentPaymentsError",
+    "__version__",
+    "create_label",
+    "create_labeled_spend_pubkey",
+    "decode_address",
+    "encode_address",
+]

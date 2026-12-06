@@ -1,4 +1,6 @@
 add_library(pysp_core STATIC
+  address.cpp
+  bech32m.cpp
   os_random.cpp
   secp.cpp
   secure.cpp
