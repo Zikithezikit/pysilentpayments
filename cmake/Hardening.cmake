@@ -34,7 +34,12 @@ endif()
 pysp_add_compile_flag_if_supported(-fstack-protector-strong)
 pysp_add_compile_flag_if_supported(-fstack-clash-protection)
 pysp_add_compile_flag_if_supported(-fcf-protection=full)
-pysp_add_compile_flag_if_supported(-mbranch-protection=standard)
+# Not on Apple targets: with Apple Clang 21 on arm64 a thrown C++ exception is
+# no longer caught in code built with this flag, and the process aborts.
+# Pointer authentication on Apple platforms belongs to the arm64e ABI.
+if(NOT APPLE)
+  pysp_add_compile_flag_if_supported(-mbranch-protection=standard)
+endif()
 
 # _FORTIFY_SOURCE needs optimization and gets in the way of the sanitizers.
 # Some distributions predefine it, hence the -U.
