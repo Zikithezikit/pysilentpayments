@@ -1,0 +1,6 @@
+# Everything scripts/check.sh needs from PyPI, pinned exactly. The package
+# itself has no runtime dependencies.
+-r requirements-test.txt
+scikit-build-core==1.1.2
+ruff==0.17.6
+mypy==2.4.1
