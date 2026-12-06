@@ -457,6 +457,29 @@ TEST_CASE("scan_outputs checks the sizes of its arguments") {
     }
 }
 
+TEST_CASE("scan_outputs either fits in a scratch or refuses it, at every size") {
+    REQUIRE(sp::context_init() == sp::Status::Ok);
+    const Transaction transaction = with_change();
+    const std::size_t needed = sp::scan_scratch_size(2, 2);
+    bool fitted = false;
+    for (std::size_t size = 0; size <= needed; ++size) {
+        Bytes scratch(size);
+        Bytes found(2 * sp::FOUND_OUTPUT_SIZE);
+        std::size_t count = 0;
+        const sp::Status status = sp::scan_outputs(transaction.inputs(), found, count, scratch);
+        if (status == sp::Status::Ok) {
+            fitted = true;
+            CHECK(count == 2);
+        } else {
+            // Once a size fits, every larger one does.
+            CHECK(!fitted);
+            CHECK(status == sp::Status::InvalidLength);
+            CHECK(count == 0);
+        }
+    }
+    CHECK(fitted);
+}
+
 TEST_CASE("scan_scratch_size is zero above the limits") {
     CHECK(sp::scan_scratch_size(1, 1) > 0);
     CHECK(sp::scan_scratch_size(sp::MAX_INPUTS, sp::MAX_TAPROOT_OUTPUTS) > 0);

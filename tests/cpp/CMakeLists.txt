@@ -25,3 +25,9 @@ target_include_directories(core_tests SYSTEM PRIVATE "${doctest_dir}")
 target_link_libraries(core_tests PRIVATE pysp_core pysp_warnings)
 
 add_test(NAME core_tests COMMAND core_tests)
+
+# The core before its context exists, in a process of its own.
+add_executable(core_tests_uninitialized main.cpp test_uninitialized.cpp)
+target_include_directories(core_tests_uninitialized SYSTEM PRIVATE "${doctest_dir}")
+target_link_libraries(core_tests_uninitialized PRIVATE pysp_core pysp_warnings)
+add_test(NAME core_tests_uninitialized COMMAND core_tests_uninitialized)
