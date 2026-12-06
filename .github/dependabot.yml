@@ -1,0 +1,30 @@
+# Weekly version updates, opened against `dev` like every other PR. A release
+# has to be a week old first, so a bad one can be pulled before it gets here.
+version: 2
+updates:
+  # The actions used by the workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Build and test tooling only: the package has no Python dependencies. A PR
+  # that moves nanobind or scikit-build-core changes what the wheels are built
+  # with, so read its changelog before merging.
+  - package-ecosystem: pip
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build

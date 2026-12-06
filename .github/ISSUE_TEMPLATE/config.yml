@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Zikithezikit/pysilentpayments/security/advisories/new
+    about: >-
+      Security problems (wrong keys, leaked secrets, crashes on untrusted
+      input) must not be filed as public issues. Use GitHub's private
+      vulnerability reporting (see SECURITY.md at the repo root).
