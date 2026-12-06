@@ -1,5 +1,6 @@
 """Creating outputs against the vectors, the reference and the BIP's limits."""
 
+import dataclasses
 from typing import Any
 
 import bip352
@@ -416,3 +417,118 @@ def test_the_compiled_module_checks_again(simple_send: Arguments) -> None:
         _native.create_outputs(smallest, (keys[0].hex(),), (), recipient)  # type: ignore[arg-type]
     outputs = _native.create_outputs(smallest, (), tuple(keys), recipient)
     assert [outputs] == raw.create_outputs(outpoints, [], keys, [(scan_pubkey, spend_pubkey)])
+
+
+Typed = tuple[list[sp.SenderInput], list[sp.SilentPaymentAddress]]
+
+
+def typed_arguments(sending: dict[str, Any]) -> Typed:
+    """Turn the `given` of a sending vector into the arguments of the typed create_outputs.
+
+    A sender knows which of its inputs count. Here extract_input_pubkey decides
+    it from the whole input, and an input that does not count gets no key.
+    """
+    inputs: list[sp.SenderInput] = []
+    for vin in sending["vin"]:
+        tx_input = bip352.tx_input(vin)
+        pubkey = raw.extract_input_pubkey(
+            tx_input.script_sig, tx_input.witness, tx_input.script_pubkey
+        )
+        secret_key = None if pubkey is None else sp.Secret(bytes.fromhex(vin["private_key"]))
+        inputs.append(sp.SenderInput(tx_input.outpoint, tx_input.script_pubkey, secret_key))
+    recipients: list[sp.SilentPaymentAddress] = []
+    for entry in sending["recipients"]:
+        address = sp.SilentPaymentAddress.decode(entry["address"], hrp="sp")
+        recipients.extend([address] * entry.get("count", 1))
+    return inputs, recipients
+
+
+@pytest.fixture(scope="module")
+def typed_send() -> Typed:
+    return typed_arguments(vector_case("Simple send: two inputs")["sending"][0]["given"])
+
+
+def test_every_sending_vector_through_the_typed_api() -> None:
+    succeeded = 0
+    for case in bip352.load_vectors():
+        (sending,) = case["sending"]
+        inputs, recipients = typed_arguments(sending["given"])
+        error = FAILING_CASES.get(case["comment"])
+        if error is not None:
+            with pytest.raises(error):
+                sp.create_outputs(inputs, recipients)
+            continue
+        outputs = sp.create_outputs(inputs, recipients)
+        assert outputs == raw.create_outputs(*sending_arguments(sending["given"]))
+        expected_sets = sending["expected"]["outputs"]
+        hexes = {output.hex() for output in outputs}
+        assert any(hexes == set(expected) for expected in expected_sets), case["comment"]
+        succeeded += 1
+    assert succeeded + len(FAILING_CASES) == 31
+
+
+def test_a_secret_key_must_sign_for_its_input(typed_send: Typed) -> None:
+    (first, second), recipients = typed_send
+    swapped = [
+        dataclasses.replace(first, secret_key=second.secret_key),
+        dataclasses.replace(second, secret_key=first.secret_key),
+    ]
+    with pytest.raises(sp.InvalidKeyError, match=r"inputs\[0\]: secret key does not match"):
+        sp.create_outputs(swapped, recipients)
+    p2wsh = dataclasses.replace(first, script_pubkey=bytes.fromhex("0020") + bytes(32))
+    with pytest.raises(sp.InvalidKeyError, match=r"inputs\[0\]: secret key does not match"):
+        sp.create_outputs([p2wsh, second], recipients)
+    zero = dataclasses.replace(second, secret_key=sp.Secret(bytes(32)))
+    with pytest.raises(sp.InvalidKeyError, match=r"inputs\[1\]: secret key is zero"):
+        sp.create_outputs([first, zero], recipients)
+    # An input that does not count may spend any script.
+    uncounted = dataclasses.replace(p2wsh, secret_key=None)
+    assert len(sp.create_outputs([uncounted, second], recipients)) == len(recipients)
+
+
+def test_a_transaction_that_spends_future_segwit_cannot_pay(typed_send: Typed) -> None:
+    inputs, recipients = typed_send
+    version_2 = bytes.fromhex("5220") + bytes(32)
+    future = sp.SenderInput(sp.Outpoint("ab" * 32, 0), version_2, None)
+    with pytest.raises(sp.InvalidInputError, match="SegWit version above 1"):
+        sp.create_outputs([*inputs, future], recipients)
+
+
+def test_the_recipients_must_be_on_one_network(typed_send: Typed) -> None:
+    inputs, recipients = typed_send
+    testnet = dataclasses.replace(recipients[0], hrp="tsp")
+    with pytest.raises(sp.InvalidAddressError, match="on the same network"):
+        sp.create_outputs(inputs, [*recipients, testnet])
+    assert sp.create_outputs(inputs, [testnet]) == sp.create_outputs(inputs, recipients[:1])
+
+
+def test_typed_create_outputs_refuses_bad_arguments(typed_send: Typed) -> None:
+    inputs, recipients = typed_send
+    with pytest.raises(sp.InvalidArgumentError, match="inputs must not be empty"):
+        sp.create_outputs([], recipients)
+    with pytest.raises(sp.InvalidTypeError, match="inputs must be a list or tuple"):
+        sp.create_outputs(iter(inputs), recipients)  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidTypeError, match=r"inputs\[0\] must be SenderInput"):
+        sp.create_outputs([inputs[0].outpoint], recipients)  # type: ignore[list-item]
+    with pytest.raises(sp.InvalidArgumentError, match=f"inputs must have at most {MAX_INPUTS}"):
+        sp.create_outputs([inputs[0]] * (MAX_INPUTS + 1), recipients)
+    with pytest.raises(sp.InvalidArgumentError, match="recipients must not be empty"):
+        sp.create_outputs(inputs, [])
+    with pytest.raises(sp.InvalidTypeError, match=r"recipients\[0\] must be SilentPaymentAddress"):
+        sp.create_outputs(inputs, [str(recipients[0])])  # type: ignore[list-item]
+    too_many = [recipients[0]] * (MAX_RECIPIENTS + 1)
+    with pytest.raises(sp.InvalidArgumentError, match=f"at most {MAX_RECIPIENTS} items"):
+        sp.create_outputs(inputs, too_many)
+    without_keys = [dataclasses.replace(item, secret_key=None) for item in inputs]
+    with pytest.raises(sp.NoEligibleInputsError):
+        sp.create_outputs(without_keys, recipients)
+
+
+def test_sender_inputs_check_their_fields() -> None:
+    outpoint = sp.Outpoint("ab" * 32, 0)
+    with pytest.raises(sp.InvalidTypeError, match="outpoint must be Outpoint"):
+        sp.SenderInput(outpoint.serialize(), b"", None)  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidArgumentError, match="script_pubkey must be at most 10000"):
+        sp.SenderInput(outpoint, bytes(10_001), None)
+    with pytest.raises(sp.InvalidTypeError, match="secret_key must be Secret"):
+        sp.SenderInput(outpoint, b"", bip352.secret_key(1))  # type: ignore[arg-type]

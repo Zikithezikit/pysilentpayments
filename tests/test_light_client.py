@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native, raw
+from pysilentpayments import _native, _receiver, raw
 
 OUTPOINT_SIZE = 36
 TWEAK_DATA_SIZE = 33
@@ -241,3 +241,41 @@ def test_the_compiled_module_checks_again(simple: dict[str, Any]) -> None:
             _native.create_candidate_outputs(*arguments)
     with pytest.raises(sp.InvalidArgumentError, match="k must be below 2323"):
         _native.create_candidate_outputs(scan_key, tweak_data, spend_pubkey, sp.K_MAX)
+
+
+def test_typed_candidates_agree_with_scanning() -> None:
+    checked = 0
+    for comment, data, _ in bip352.receiving_cases():
+        receiver = bip352.typed_receiver(data)
+        transaction = bip352.typed_transaction(data)
+        found = {entry.output: entry for entry in receiver.scan(transaction)}
+        tweak_data = transaction.tweak_data()
+        if tweak_data is None:
+            assert not found, comment
+            continue
+        # BIP-352, "Scanning": one output for each k, starting at 0.
+        for k in range(len(found)):
+            t_k, candidates = receiver.candidate_outputs(tweak_data, k=k)
+            (match,) = [output for output in candidates if output in found]
+            assert candidates[match] == found[match].label, comment
+            if found[match].label is None:
+                assert t_k == found[match].tweak, comment
+            checked += 1
+    assert checked == 2358
+
+
+def test_typed_candidates_need_one_key_per_spend_public_key(
+    simple: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (spend_pubkey,) = simple["spend_pubkeys"]
+    receiver = sp.Receiver(sp.Secret(simple["scan_key"]), spend_pubkey, "sp", (1,))
+    tweak_data = simple["tweak_data"]
+    # The address and its one label.
+    assert len(receiver.candidate_outputs(tweak_data)[1]) == 1 + 1
+
+    def one_candidate(*_: object, **__: object) -> tuple[bytes, list[bytes]]:
+        return bip352.secret_key(1), [bytes(32)]
+
+    monkeypatch.setattr(_receiver, "create_candidate_outputs", one_candidate)
+    with pytest.raises(sp.InternalError, match="not one candidate output per spend public key"):
+        receiver.candidate_outputs(tweak_data)

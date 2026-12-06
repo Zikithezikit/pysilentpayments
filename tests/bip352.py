@@ -13,12 +13,15 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pysilentpayments as sp
 from pysilentpayments import raw
 
 VECTORS = Path(__file__).parent / "vectors"
 SOURCE = "bip352"
 VECTOR_FILE = "send_and_receive_test_vectors.json"
 SECRET_KEY_SIZE = 32
+# The scriptPubKey of a taproot output: OP_1, a push of 32 bytes, the key.
+P2TR_PREFIX = bytes.fromhex("5120")
 
 
 @functools.cache
@@ -76,6 +79,35 @@ def receiving_cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
         for case in load_vectors()
         for receiving in case["receiving"]
     ]
+
+
+def tx_input(vin: dict[str, Any]) -> sp.TxInput:
+    """Return an entry of the `vin` of a vector as a typed input."""
+    reference = load_reference()
+    witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
+    return sp.TxInput(
+        sp.Outpoint(vin["txid"], vin["vout"]),
+        bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"]),
+        bytes.fromhex(vin["scriptSig"]),
+        tuple(witness.scriptWitness.stack),
+    )
+
+
+def typed_transaction(data: dict[str, Any]) -> sp.Transaction:
+    """Return the transaction of a receiving vector, whose outputs are taproot output keys."""
+    outputs = tuple(P2TR_PREFIX + bytes.fromhex(output) for output in data["outputs"])
+    return sp.Transaction(tuple(tx_input(vin) for vin in data["vin"]), outputs)
+
+
+def typed_receiver(data: dict[str, Any]) -> sp.Receiver:
+    """Return the recipient of a receiving vector, with its labels."""
+    keys = data["key_material"]
+    return sp.Receiver(
+        sp.Secret(bytes.fromhex(keys["scan_priv_key"])),
+        public_key(int(keys["spend_priv_key"], 16)),
+        "sp",
+        labels=tuple(data["labels"]),
+    )
 
 
 def transaction(data: dict[str, Any]) -> tuple[list[bytes], list[bytes], list[bytes]]:

@@ -29,15 +29,19 @@ def require_bytes_at_most(name: str, value: object, max_length: int) -> bytes:
     return value
 
 
-def require_bytes_sequence(name: str, value: object, max_size: int) -> Sequence[bytes]:
+def require_bytes_sequence(
+    name: str, value: object, max_size: int, *, max_items: int | None = None
+) -> Sequence[bytes]:
     """Return `value` if it is a list or tuple of `bytes`.
 
-    `max_size` bounds both the number of items and the length of each.
+    `max_size` bounds the length of each item, and the number of items unless
+    `max_items` is given.
     """
     if not isinstance(value, (list, tuple)):
         raise InvalidTypeError(f"{name} must be a list or tuple, not {type(value).__name__}")
-    if len(value) > max_size:
-        raise InvalidArgumentError(f"{name} must have at most {max_size} items")
+    limit = max_size if max_items is None else max_items
+    if len(value) > limit:
+        raise InvalidArgumentError(f"{name} must have at most {limit} items")
     for index, item in enumerate(value):
         require_bytes_at_most(f"{name}[{index}]", item, max_size)
     return value
@@ -52,6 +56,24 @@ def require_bytes_items(name: str, value: object, length: int, max_items: int) -
     for index, item in enumerate(value):
         require_bytes(f"{name}[{index}]", item, length)
     return value
+
+
+def require_instance[T](name: str, value: object, cls: type[T]) -> T:
+    """Return `value` if it is an instance of `cls`."""
+    if not isinstance(value, cls):
+        raise InvalidTypeError(f"{name} must be {cls.__name__}, not {type(value).__name__}")
+    return value
+
+
+def require_instances[T](name: str, value: object, cls: type[T], max_items: int) -> tuple[T, ...]:
+    """Return `value` as a tuple if it is a list or tuple of instances of `cls`."""
+    if not isinstance(value, (list, tuple)):
+        raise InvalidTypeError(f"{name} must be a list or tuple, not {type(value).__name__}")
+    if len(value) > max_items:
+        raise InvalidArgumentError(f"{name} must have at most {max_items} items")
+    return tuple(
+        require_instance(f"{name}[{index}]", item, cls) for index, item in enumerate(value)
+    )
 
 
 def require_str(name: str, value: object) -> str:

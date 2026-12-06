@@ -9,6 +9,23 @@ Nothing is released yet.
 
 ### Added
 
+- A typed API at the top level of the package, built on the bytes-level one.
+  Its types are frozen dataclasses that check their fields when they are
+  created.
+  - `Secret` holds a secret key or a tweak. Its repr hides the bytes, it
+    cannot be pickled or copied, and it compares in constant time.
+  - `Outpoint`, `TxInput` and `Transaction` describe a transaction.
+    `Transaction.tweak_data()` gives what an index server serves for light
+    clients.
+  - `SilentPaymentAddress` encodes and decodes an address for one network.
+  - `create_outputs` takes `SenderInput`s and recipient addresses. It checks
+    that each secret key signs for the scriptPubKey its input spends, sorts
+    taproot keys from the others itself, and refuses a transaction that spends
+    a SegWit version above 1 or pays addresses of different networks.
+  - `Receiver` holds a scan key, a spend public key and labels. It gives the
+    receiver's addresses, scans a `Transaction` into `FoundOutput`s, and
+    computes the candidate outputs of a light client from tweak data. It
+    skips a transaction that spends a SegWit version above 1.
 - `pysilentpayments.raw`, the bytes-level API, with the functions below. Their
   arguments and results are `bytes` and other built-in types.
 - `create_public_key` gives the compressed public key of a secret key, such as

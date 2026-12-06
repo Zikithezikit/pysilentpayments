@@ -596,6 +596,7 @@ void add_constants(nb::module_& m) {
     m.attr("MAX_INPUTS") = sp::MAX_INPUTS;
     m.attr("MAX_RECIPIENTS") = sp::MAX_RECIPIENTS;
     m.attr("MAX_TAPROOT_OUTPUTS") = sp::MAX_TAPROOT_OUTPUTS;
+    m.attr("MAX_OUTPUTS") = sp::MAX_OUTPUTS;
     m.attr("MAX_LABELS") = sp::MAX_LABELS;
     m.attr("TWEAK_DATA_SIZE") = sp::TWEAK_DATA_SIZE;
     m.attr("MAX_SPEND_PUBKEYS") = sp::MAX_SPEND_PUBKEYS;

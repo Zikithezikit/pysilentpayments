@@ -247,3 +247,40 @@ def test_the_compiled_module_checks_again(keys: tuple[bytes, bytes]) -> None:
         _native.decode_address(b"q" * 1024)
     with pytest.raises(sp.InvalidAddressError, match="not a Bech32m string"):
         _native.decode_address(b"sp1\xc3\xa9qqqqqqq")
+
+
+def test_typed_addresses_of_the_vectors_round_trip() -> None:
+    for address in [recipient["address"] for recipient in recipients()] + receiving_addresses():
+        typed = sp.SilentPaymentAddress.decode(address, hrp="sp")
+        _, _, scan_pubkey, spend_pubkey = raw.decode_address(address)
+        assert typed == sp.SilentPaymentAddress(scan_pubkey, spend_pubkey, "sp")
+        assert str(typed) == address
+
+
+def test_a_typed_address_is_decoded_for_one_network(keys: tuple[bytes, bytes]) -> None:
+    testnet = raw.encode_address(*keys, "tsp")
+    assert sp.SilentPaymentAddress.decode(testnet, hrp="tsp").hrp == "tsp"
+    with pytest.raises(sp.InvalidAddressError, match="not for the network 'sp'"):
+        sp.SilentPaymentAddress.decode(testnet, hrp="sp")
+    with pytest.raises(sp.InvalidAddressError, match="hrp must be 'sp' or 'tsp'"):
+        sp.SilentPaymentAddress.decode(testnet, hrp="bc")
+    with pytest.raises(sp.InvalidTypeError, match="hrp must be str"):
+        sp.SilentPaymentAddress.decode(testnet, hrp=None)  # type: ignore[arg-type]
+
+
+def test_a_later_version_decodes_to_a_version_0_address(keys: tuple[bytes, bytes]) -> None:
+    typed = sp.SilentPaymentAddress.decode(build("sp", 1, keys[0] + keys[1] + b"\x00"), hrp="sp")
+    assert str(typed) == raw.encode_address(*keys, "sp")
+
+
+def test_a_typed_address_checks_its_keys_and_network(keys: tuple[bytes, bytes]) -> None:
+    scan_pubkey, spend_pubkey = keys
+    not_a_point = b"\x02" + bytes(32)
+    with pytest.raises(sp.InvalidKeyError, match="not a compressed point"):
+        sp.SilentPaymentAddress(scan_pubkey, not_a_point, "sp")
+    with pytest.raises(sp.InvalidArgumentError, match="scan_pubkey must be 33 bytes"):
+        sp.SilentPaymentAddress(scan_pubkey[1:], spend_pubkey, "sp")
+    with pytest.raises(sp.InvalidAddressError, match="hrp must be 'sp' or 'tsp'"):
+        sp.SilentPaymentAddress(scan_pubkey, spend_pubkey, "tb")
+    with pytest.raises(sp.InvalidTypeError, match="spend_pubkey must be bytes"):
+        sp.SilentPaymentAddress(scan_pubkey, spend_pubkey.hex(), "sp")  # type: ignore[arg-type]
