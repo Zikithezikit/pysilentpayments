@@ -25,6 +25,15 @@ enum class Status : std::uint8_t {
     // The control block of a taproot script path spend has a size that
     // BIP-341 does not allow.
     InvalidControlBlock,
+    // A transaction with no secret key of an eligible input cannot pay to a
+    // silent payment address.
+    NoInputKeys,
+    // More than K_max recipients share one scan key (BIP-352, "Creating
+    // outputs").
+    RecipientGroupTooLarge,
+    // The input keys sum to zero, or a hash or an output key came out as a
+    // value that is not valid. The second has negligible probability.
+    OutputCreationFailed,
     RandomnessUnavailable,
     Internal,
 };
