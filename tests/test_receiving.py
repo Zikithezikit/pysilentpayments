@@ -8,7 +8,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native
+from pysilentpayments import _native, raw
 
 OUTPOINT_SIZE = 36
 XONLY_PUBKEY_SIZE = 32
@@ -102,8 +102,8 @@ def test_every_receiving_vector() -> None:
         outpoints, input_pubkeys, outputs = bip352.transaction(data)
         scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
         spend_key = bytes.fromhex(data["key_material"]["spend_priv_key"])
-        labels = dict(sp.create_label(scan_key, m) for m in data["labels"])
-        found = sp.scan_outputs(
+        labels = dict(raw.create_label(scan_key, m) for m in data["labels"])
+        found = raw.scan_outputs(
             outpoints,
             input_pubkeys,
             outputs,
@@ -138,8 +138,8 @@ def test_scanning_stops_at_k_max() -> None:
     spend_key = int.from_bytes(bytes.fromhex(data["key_material"]["spend_priv_key"]), "big")
     # Every output of this vector pays the address with this label.
     (m,) = data["labels"]
-    label, tweak = sp.create_label(scan_key, m)
-    found = sp.scan_outputs(
+    label, tweak = raw.create_label(scan_key, m)
+    found = raw.scan_outputs(
         outpoints,
         input_pubkeys,
         outputs,
@@ -162,8 +162,8 @@ def test_a_found_output_names_its_label() -> None:
         scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
         spend_key = bytes.fromhex(data["key_material"]["spend_priv_key"])
         spend_pubkey = bip352.public_key(int.from_bytes(spend_key, "big"))
-        labels = dict(sp.create_label(scan_key, m) for m in data["labels"])
-        for output, tweak, label in sp.scan_outputs(
+        labels = dict(raw.create_label(scan_key, m) for m in data["labels"])
+        for output, tweak, label in raw.scan_outputs(
             outpoints, input_pubkeys, outputs, scan_key, spend_pubkey, labels=labels
         ):
             # P = (b_spend + tweak) * G, whatever the label.
@@ -172,9 +172,9 @@ def test_a_found_output_names_its_label() -> None:
             assert label is None or label in labels
             labeled += label is not None
         # Without the labels only the outputs to the plain address are found.
-        plain = sp.scan_outputs(outpoints, input_pubkeys, outputs, scan_key, spend_pubkey)
+        plain = raw.scan_outputs(outpoints, input_pubkeys, outputs, scan_key, spend_pubkey)
         assert all(label is None for _, _, label in plain)
-        assert plain == sp.scan_outputs(
+        assert plain == raw.scan_outputs(
             outpoints, input_pubkeys, outputs, scan_key, spend_pubkey, labels={}
         )
     assert labeled > 0
@@ -218,7 +218,7 @@ def test_the_receiver_finds_what_the_sender_creates(
 ) -> None:
     scan_key, spend_key = bip352.secret_key(scan), bip352.secret_key(spend)
     scan_pubkey, spend_pubkey = bip352.public_key(scan), bip352.public_key(spend)
-    labels = dict(sp.create_label(scan_key, m) for m in label_numbers)
+    labels = dict(raw.create_label(scan_key, m) for m in label_numbers)
     # The label of each address of the recipient; the plain address has none.
     address_labels: list[bytes | None] = [None, *labels]
     paid_labels = [address_labels[payment % len(address_labels)] for payment in payments]
@@ -230,7 +230,7 @@ def test_the_receiver_finds_what_the_sender_creates(
         if payment < 0
         else (
             scan_pubkey,
-            spend_pubkey if label is None else sp.create_labeled_spend_pubkey(spend_pubkey, label),
+            spend_pubkey if label is None else raw.create_labeled_spend_pubkey(spend_pubkey, label),
         )
         for payment, label in zip(payments, paid_labels, strict=True)
     ]
@@ -242,20 +242,20 @@ def test_the_receiver_finds_what_the_sender_creates(
     plain_keys = [bip352.secret_key(key) for key, taproot, _ in inputs if not taproot]
 
     try:
-        outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+        outputs = raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
     except sp.OutputCreationError:
         # The keys sum to zero: nobody can pay with these inputs, and a
         # recipient finds nothing whatever the outputs are.
         outputs = [bip352.public_key(key)[1:] for key in range(1, 4)]
         assert (
-            sp.scan_outputs(
+            raw.scan_outputs(
                 outpoints, input_pubkeys, outputs, scan_key, spend_pubkey, labels=labels
             )
             == []
         )
         return
 
-    found = sp.scan_outputs(
+    found = raw.scan_outputs(
         outpoints, input_pubkeys, outputs, scan_key, spend_pubkey, labels=labels
     )
     expected = {
@@ -272,27 +272,27 @@ def test_the_receiver_finds_what_the_sender_creates(
         outpoints, input_pubkeys, outputs, (scan_key, spend_pubkey), labels
     )
     # The other recipient finds the rest, and nothing of ours.
-    theirs = sp.scan_outputs(
+    theirs = raw.scan_outputs(
         outpoints, input_pubkeys, outputs, bip352.secret_key(foreign_scan), spend_pubkey
     )
     assert {output for output, _, _ in theirs} == set(outputs) - set(expected)
 
 
 def test_outputs_are_found_in_any_order(simple: dict[str, Any]) -> None:
-    (expected,) = sp.scan_outputs(**simple)
+    (expected,) = raw.scan_outputs(**simple)
     others = [bip352.public_key(key)[1:] for key in range(1, 12)]
     for position in (0, 5, len(others)):
         outputs = [*others[:position], *simple["outputs"], *others[position:]]
-        assert sp.scan_outputs(**{**simple, "outputs": outputs}) == [expected]
-        assert sp.scan_outputs(**{**simple, "outputs": tuple(outputs)}) == [expected]
+        assert raw.scan_outputs(**{**simple, "outputs": outputs}) == [expected]
+        assert raw.scan_outputs(**{**simple, "outputs": tuple(outputs)}) == [expected]
     # The same key in two outputs is reported once: both are spent with the
     # same tweak.
-    assert sp.scan_outputs(**{**simple, "outputs": simple["outputs"] * 2}) == [expected]
-    assert sp.scan_outputs(**{**simple, "outputs": others}) == []
+    assert raw.scan_outputs(**{**simple, "outputs": simple["outputs"] * 2}) == [expected]
+    assert raw.scan_outputs(**{**simple, "outputs": others}) == []
 
 
 def test_outputs_that_are_not_points_are_skipped(simple: dict[str, Any]) -> None:
-    (expected,) = sp.scan_outputs(**simple)
+    (expected,) = raw.scan_outputs(**simple)
     reference = bip352.load_reference()
     # x = 5 has no point on the curve, and the last two are not below the
     # field size.
@@ -305,25 +305,25 @@ def test_outputs_that_are_not_points_are_skipped(simple: dict[str, Any]) -> None
         with pytest.raises(ValueError, match=r".*"):
             reference.GE.from_bytes_xonly(not_a_point)
     outputs = [not_points[0], *simple["outputs"], *not_points[1:]]
-    assert sp.scan_outputs(**{**simple, "outputs": outputs}) == [expected]
-    assert sp.scan_outputs(**{**simple, "outputs": not_points}) == []
+    assert raw.scan_outputs(**{**simple, "outputs": outputs}) == [expected]
+    assert raw.scan_outputs(**{**simple, "outputs": not_points}) == []
 
 
 def test_a_transaction_that_is_not_a_silent_payment_has_no_outputs(
     simple: dict[str, Any],
 ) -> None:
-    assert len(sp.scan_outputs(**simple)) == 1
-    assert sp.scan_outputs(**{**simple, "input_pubkeys": []}) == []
-    assert sp.scan_outputs(**{**simple, "outputs": []}) == []
+    assert len(raw.scan_outputs(**simple)) == 1
+    assert raw.scan_outputs(**{**simple, "input_pubkeys": []}) == []
+    assert raw.scan_outputs(**{**simple, "outputs": []}) == []
     # A key and its negation: the sum is the point at infinity.
     key = bip352.public_key(7)
     negated = bytes([key[0] ^ 1]) + key[1:]
-    assert sp.scan_outputs(**{**simple, "input_pubkeys": [key, negated]}) == []
+    assert raw.scan_outputs(**{**simple, "input_pubkeys": [key, negated]}) == []
     # The smallest outpoint is part of the shared secret.
     smaller = bytes(OUTPOINT_SIZE)
-    assert sp.scan_outputs(**{**simple, "outpoints": [*simple["outpoints"], smaller]}) == []
+    assert raw.scan_outputs(**{**simple, "outpoints": [*simple["outpoints"], smaller]}) == []
     larger = bytes([0xFF]) * OUTPOINT_SIZE
-    assert len(sp.scan_outputs(**{**simple, "outpoints": [larger, *simple["outpoints"]]})) == 1
+    assert len(raw.scan_outputs(**{**simple, "outpoints": [larger, *simple["outpoints"]]})) == 1
 
 
 def test_the_largest_transaction_is_scanned(simple: dict[str, Any]) -> None:
@@ -331,11 +331,11 @@ def test_the_largest_transaction_is_scanned(simple: dict[str, Any]) -> None:
     outpoints = [simple["outpoints"][0]] * MAX_INPUTS
     outputs = [bip352.public_key(3)[1:]] * MAX_TAPROOT_OUTPUTS
     arguments = {**simple, "outpoints": outpoints, "input_pubkeys": input_pubkeys}
-    assert sp.scan_outputs(**{**arguments, "outputs": outputs}) == []
+    assert raw.scan_outputs(**{**arguments, "outputs": outputs}) == []
     with pytest.raises(sp.InvalidArgumentError, match="outputs must have at most 23255 items"):
-        sp.scan_outputs(**{**arguments, "outputs": [*outputs, outputs[0]]})
+        raw.scan_outputs(**{**arguments, "outputs": [*outputs, outputs[0]]})
     with pytest.raises(sp.InvalidArgumentError, match="input_pubkeys must have at most 24390"):
-        sp.scan_outputs(
+        raw.scan_outputs(
             **{
                 **simple,
                 "outpoints": [*outpoints, outpoints[0]][:MAX_INPUTS],
@@ -355,32 +355,32 @@ def test_keys_out_of_range_are_refused(simple: dict[str, Any]) -> None:
     for out_of_range in (0, order, order + 1, 2**256 - 1):
         bad_key = bip352.secret_key(out_of_range)
         with pytest.raises(sp.InvalidKeyError, match="secret key is zero or not below") as raised:
-            sp.scan_outputs(**{**simple, "scan_key": bad_key})
+            raw.scan_outputs(**{**simple, "scan_key": bad_key})
         assert bad_key.hex() not in str(raised.value)
     not_a_point = bytes([EVEN_Y_PREFIX]) + bytes(_native.PUBLIC_KEY_SIZE - 1)
     with pytest.raises(sp.InvalidKeyError, match="public key is not a compressed point"):
-        sp.scan_outputs(**{**simple, "spend_pubkey": not_a_point})
+        raw.scan_outputs(**{**simple, "spend_pubkey": not_a_point})
     with pytest.raises(sp.InvalidKeyError, match="public key is not a compressed point"):
-        sp.scan_outputs(**{**simple, "input_pubkeys": [simple["input_pubkeys"][0], not_a_point]})
+        raw.scan_outputs(**{**simple, "input_pubkeys": [simple["input_pubkeys"][0], not_a_point]})
 
 
 def test_label_tweaks_out_of_range_are_refused(simple: dict[str, Any]) -> None:
-    label, tweak = sp.create_label(simple["scan_key"], 1)
-    other_label, _ = sp.create_label(simple["scan_key"], 2)
-    assert len(sp.scan_outputs(**simple, labels={label: tweak})) == 1
+    label, tweak = raw.create_label(simple["scan_key"], 1)
+    other_label, _ = raw.create_label(simple["scan_key"], 2)
+    assert len(raw.scan_outputs(**simple, labels={label: tweak})) == 1
     order = bip352.group_order()
     for out_of_range in (0, order, order + 1, 2**256 - 1):
         bad_tweak = bip352.secret_key(out_of_range)
         for labels in ({label: bad_tweak}, {label: tweak, other_label: bad_tweak}):
             with pytest.raises(sp.InvalidLabelError, match="label tweak is zero or not") as raised:
-                sp.scan_outputs(**simple, labels=labels)
+                raw.scan_outputs(**simple, labels=labels)
             assert bad_tweak.hex() not in str(raised.value)
             assert tweak.hex() not in str(raised.value)
 
 
 def test_scan_outputs_refuses_bad_transaction_data(simple: dict[str, Any]) -> None:
     def scan(**changed: object) -> list[Found]:
-        return sp.scan_outputs(**{**simple, **changed})
+        return raw.scan_outputs(**{**simple, **changed})
 
     for name, size in (("outpoints", 36), ("input_pubkeys", 33), ("outputs", 32)):
         good = simple[name]
@@ -400,9 +400,9 @@ def test_scan_outputs_refuses_bad_transaction_data(simple: dict[str, Any]) -> No
 
 def test_scan_outputs_refuses_bad_keys_and_labels(simple: dict[str, Any]) -> None:
     def scan(**changed: object) -> list[Found]:
-        return sp.scan_outputs(**{**simple, **changed})
+        return raw.scan_outputs(**{**simple, **changed})
 
-    label, tweak = sp.create_label(simple["scan_key"], 1)
+    label, tweak = raw.create_label(simple["scan_key"], 1)
     with pytest.raises(sp.InvalidTypeError, match="scan_key must be bytes"):
         scan(scan_key=simple["scan_key"].hex())
     with pytest.raises(sp.InvalidArgumentError, match="scan_key must be 32 bytes"):
@@ -434,11 +434,11 @@ def test_the_compiled_module_checks_again(simple: dict[str, Any]) -> None:
     outputs = b"".join(simple["outputs"])
     scan_key, spend_pubkey = simple["scan_key"], simple["spend_pubkey"]
     (first, first_tweak), (second, second_tweak) = sorted(
-        sp.create_label(scan_key, m) for m in (1, 2)
+        raw.create_label(scan_key, m) for m in (1, 2)
     )
     good = (smallest, pubkeys, outputs, scan_key, spend_pubkey, first + second)
     tweaks = (first_tweak, second_tweak)
-    assert _native.scan_outputs(*good, tweaks) == sp.scan_outputs(**simple)
+    assert _native.scan_outputs(*good, tweaks) == raw.scan_outputs(**simple)
 
     bad_calls: list[tuple[Any, ...]] = [
         (smallest[1:], *good[1:], tweaks),

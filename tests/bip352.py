@@ -13,7 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import pysilentpayments as sp
+from pysilentpayments import raw
 
 VECTORS = Path(__file__).parent / "vectors"
 SOURCE = "bip352"
@@ -86,7 +86,7 @@ def transaction(data: dict[str, Any]) -> tuple[list[bytes], list[bytes], list[by
     for vin in data["vin"]:
         outpoints.append(outpoint(vin["txid"], vin["vout"]))
         witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
-        pubkey = sp.extract_input_pubkey(
+        pubkey = raw.extract_input_pubkey(
             bytes.fromhex(vin["scriptSig"]),
             witness.scriptWitness.stack,
             bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"]),

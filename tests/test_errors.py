@@ -3,7 +3,7 @@
 import pytest
 
 import pysilentpayments as sp
-from pysilentpayments import _validation
+from pysilentpayments import _validation, raw
 
 
 def test_every_error_derives_from_the_base_class() -> None:
@@ -89,6 +89,6 @@ def test_require_uint32() -> None:
 def test_messages_do_not_contain_the_value() -> None:
     secret = bytes(range(1, 32))
     with pytest.raises(sp.InvalidArgumentError) as caught:
-        sp.create_label(secret, 0)
+        raw.create_label(secret, 0)
     assert secret.hex() not in str(caught.value)
     assert repr(secret) not in str(caught.value)

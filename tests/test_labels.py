@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native
+from pysilentpayments import _native, raw
 
 UINT32_MAX = 2**32 - 1
 # The order n of the secp256k1 group (SEC 2, section 2.4.1).
@@ -52,18 +52,18 @@ def test_every_labeled_address_in_the_vectors_is_reproduced() -> None:
         scan_pubkey = public_key(scan_key)
         spend_pubkey = public_key(bytes.fromhex(keys["spend_priv_key"]))
         unlabeled, *labeled = receiving["expected"]["addresses"]
-        assert sp.encode_address(scan_pubkey, spend_pubkey, "sp") == unlabeled
+        assert raw.encode_address(scan_pubkey, spend_pubkey, "sp") == unlabeled
         assert len(labeled) == len(receiving["given"]["labels"])
 
         for m, address in zip(receiving["given"]["labels"], labeled, strict=True):
-            label, label_tweak = sp.create_label(scan_key, m)
+            label, label_tweak = raw.create_label(scan_key, m)
             expected_tweak = reference.generate_label(
                 reference.Scalar.from_bytes_checked(scan_key), m
             )
             assert label_tweak == expected_tweak.to_bytes()
             assert label == public_key(label_tweak)
-            labeled_spend_pubkey = sp.create_labeled_spend_pubkey(spend_pubkey, label)
-            assert sp.encode_address(scan_pubkey, labeled_spend_pubkey, "sp") == address
+            labeled_spend_pubkey = raw.create_labeled_spend_pubkey(spend_pubkey, label)
+            assert raw.encode_address(scan_pubkey, labeled_spend_pubkey, "sp") == address
             labels_checked += 1
     assert labels_checked == 15
 
@@ -81,12 +81,12 @@ def test_agrees_with_the_reference(scan_secret: int, spend_secret: int, m: int) 
     scan_scalar = reference.Scalar(scan_secret)
     spend_point = spend_secret * reference.G
 
-    label, label_tweak = sp.create_label(scan_scalar.to_bytes(), m)
+    label, label_tweak = raw.create_label(scan_scalar.to_bytes(), m)
     expected_tweak = reference.generate_label(scan_scalar, m)
     assert label_tweak == expected_tweak.to_bytes()
     assert label == (expected_tweak * reference.G).to_bytes_compressed()
 
-    labeled = sp.create_labeled_spend_pubkey(spend_point.to_bytes_compressed(), label)
+    labeled = raw.create_labeled_spend_pubkey(spend_point.to_bytes_compressed(), label)
     assert labeled == (spend_point + expected_tweak * reference.G).to_bytes_compressed()
 
 
@@ -94,84 +94,84 @@ def test_the_change_label_is_number_zero(scan_key: bytes) -> None:
     assert sp.CHANGE_LABEL_M == 0
     reference = bip352.load_reference()
     expected = reference.generate_label(reference.Scalar.from_bytes_checked(scan_key), 0)
-    assert sp.create_label(scan_key, sp.CHANGE_LABEL_M)[1] == expected.to_bytes()
+    assert raw.create_label(scan_key, sp.CHANGE_LABEL_M)[1] == expected.to_bytes()
 
 
 def test_labels_differ_by_number_and_by_scan_key(scan_key: bytes) -> None:
     other_key = bytes(31) + b"\x01"
     labels = {
-        sp.create_label(scan_key, 0),
-        sp.create_label(scan_key, 1),
-        sp.create_label(scan_key, UINT32_MAX),
-        sp.create_label(other_key, 0),
+        raw.create_label(scan_key, 0),
+        raw.create_label(scan_key, 1),
+        raw.create_label(scan_key, UINT32_MAX),
+        raw.create_label(other_key, 0),
     }
     assert len(labels) == 4
-    assert sp.create_label(scan_key, 1) == sp.create_label(scan_key, 1)
+    assert raw.create_label(scan_key, 1) == raw.create_label(scan_key, 1)
 
 
 def test_create_label_refuses_bad_arguments(scan_key: bytes) -> None:
     for not_bytes in (scan_key.hex(), bytearray(scan_key), None):
         with pytest.raises(sp.InvalidTypeError, match="scan_key must be bytes"):
-            sp.create_label(not_bytes, 0)  # type: ignore[arg-type]
+            raw.create_label(not_bytes, 0)  # type: ignore[arg-type]
     for wrong_length in (b"", scan_key[1:], scan_key + b"\x00"):
         with pytest.raises(sp.InvalidArgumentError, match="scan_key must be 32 bytes long"):
-            sp.create_label(wrong_length, 0)
+            raw.create_label(wrong_length, 0)
     for not_an_int in (True, 1.0, "1", None):
         with pytest.raises(sp.InvalidTypeError, match="m must be int"):
-            sp.create_label(scan_key, not_an_int)  # type: ignore[arg-type]
+            raw.create_label(scan_key, not_an_int)  # type: ignore[arg-type]
     for out_of_range in (-1, UINT32_MAX + 1):
         with pytest.raises(sp.InvalidArgumentError, match="m must be between"):
-            sp.create_label(scan_key, out_of_range)
+            raw.create_label(scan_key, out_of_range)
 
 
 def test_create_label_refuses_keys_outside_the_group() -> None:
     assert bip352.load_reference().GE.ORDER == GROUP_ORDER
     for value in (0, GROUP_ORDER, GROUP_ORDER + 1, 2**256 - 1):
         with pytest.raises(sp.InvalidKeyError, match="secret key is zero or not below") as caught:
-            sp.create_label(value.to_bytes(32, "big"), 0)
+            raw.create_label(value.to_bytes(32, "big"), 0)
         assert value.to_bytes(32, "big").hex() not in str(caught.value)
     largest = (GROUP_ORDER - 1).to_bytes(32, "big")
-    assert len(sp.create_label(largest, 0)[0]) == 33
+    assert len(raw.create_label(largest, 0)[0]) == 33
 
 
 def test_labeled_spend_pubkey_refuses_bad_arguments(scan_key: bytes, spend_pubkey: bytes) -> None:
-    label, _ = sp.create_label(scan_key, 1)
+    label, _ = raw.create_label(scan_key, 1)
     with pytest.raises(sp.InvalidTypeError, match="spend_pubkey must be bytes"):
-        sp.create_labeled_spend_pubkey(spend_pubkey.hex(), label)  # type: ignore[arg-type]
+        raw.create_labeled_spend_pubkey(spend_pubkey.hex(), label)  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidTypeError, match="label must be bytes"):
-        sp.create_labeled_spend_pubkey(spend_pubkey, 1)  # type: ignore[arg-type]
+        raw.create_labeled_spend_pubkey(spend_pubkey, 1)  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidArgumentError, match="spend_pubkey must be 33 bytes long"):
-        sp.create_labeled_spend_pubkey(spend_pubkey[1:], label)
+        raw.create_labeled_spend_pubkey(spend_pubkey[1:], label)
     with pytest.raises(sp.InvalidArgumentError, match="label must be 33 bytes long"):
-        sp.create_labeled_spend_pubkey(spend_pubkey, label[1:])
+        raw.create_labeled_spend_pubkey(spend_pubkey, label[1:])
 
 
 def test_labeled_spend_pubkey_refuses_what_is_not_a_point(
     scan_key: bytes, spend_pubkey: bytes
 ) -> None:
-    label, _ = sp.create_label(scan_key, 1)
+    label, _ = raw.create_label(scan_key, 1)
     not_a_point = b"\x02" + bytes(32)
     with pytest.raises(sp.InvalidKeyError, match="public key is not a compressed point"):
-        sp.create_labeled_spend_pubkey(not_a_point, label)
+        raw.create_labeled_spend_pubkey(not_a_point, label)
     with pytest.raises(sp.InvalidLabelError, match="label is not a compressed point"):
-        sp.create_labeled_spend_pubkey(spend_pubkey, not_a_point)
+        raw.create_labeled_spend_pubkey(spend_pubkey, not_a_point)
     with pytest.raises(sp.InvalidLabelError, match="label is not a compressed point"):
-        sp.create_labeled_spend_pubkey(spend_pubkey, b"\x04" + label[1:])
+        raw.create_labeled_spend_pubkey(spend_pubkey, b"\x04" + label[1:])
 
 
 def test_a_label_that_cancels_the_spend_key_is_refused(spend_pubkey: bytes) -> None:
     with pytest.raises(sp.InvalidLabelError, match="label cancels the spend public key"):
-        sp.create_labeled_spend_pubkey(spend_pubkey, negated(spend_pubkey))
+        raw.create_labeled_spend_pubkey(spend_pubkey, negated(spend_pubkey))
     # The same point twice is a doubling, which is fine.
     reference = bip352.load_reference()
     doubled = 2 * reference.GE.from_bytes_compressed(spend_pubkey)
     assert (
-        sp.create_labeled_spend_pubkey(spend_pubkey, spend_pubkey) == doubled.to_bytes_compressed()
+        raw.create_labeled_spend_pubkey(spend_pubkey, spend_pubkey) == doubled.to_bytes_compressed()
     )
 
 
 def test_the_compiled_module_checks_again(scan_key: bytes, spend_pubkey: bytes) -> None:
-    label, _ = sp.create_label(scan_key, 1)
+    label, _ = raw.create_label(scan_key, 1)
     with pytest.raises(sp.InvalidArgumentError, match="wrong length"):
         _native.create_label(scan_key[1:], 0)
     with pytest.raises(sp.InvalidArgumentError, match="wrong length"):

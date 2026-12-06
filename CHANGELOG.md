@@ -9,6 +9,8 @@ Nothing is released yet.
 
 ### Added
 
+- `pysilentpayments.raw`, the bytes-level API, with the functions below. Their
+  arguments and results are `bytes` and other built-in types.
 - `encode_address` and `decode_address` for silent payment addresses with the
   `sp` and `tsp` prefixes. Decoding follows the version rules of BIP-352:
   version 0 carries exactly two keys, versions 1 to 30 may carry more data
