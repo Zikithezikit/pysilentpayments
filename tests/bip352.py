@@ -13,6 +13,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pysilentpayments as sp
+
 VECTORS = Path(__file__).parent / "vectors"
 SOURCE = "bip352"
 VECTOR_FILE = "send_and_receive_test_vectors.json"
@@ -65,3 +67,30 @@ def public_key(value: int) -> bytes:
 def group_order() -> int:
     order: int = load_reference().GE.ORDER
     return order
+
+
+def receiving_cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Return `(comment, given, expected)` for each receiving test of the vector file."""
+    return [
+        (case["comment"], receiving["given"], receiving["expected"])
+        for case in load_vectors()
+        for receiving in case["receiving"]
+    ]
+
+
+def transaction(data: dict[str, Any]) -> tuple[list[bytes], list[bytes], list[bytes]]:
+    """Return the outpoints, input public keys and outputs of a receiving vector."""
+    reference = load_reference()
+    outpoints: list[bytes] = []
+    input_pubkeys: list[bytes] = []
+    for vin in data["vin"]:
+        outpoints.append(outpoint(vin["txid"], vin["vout"]))
+        witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
+        pubkey = sp.extract_input_pubkey(
+            bytes.fromhex(vin["scriptSig"]),
+            witness.scriptWitness.stack,
+            bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"]),
+        )
+        if pubkey is not None:
+            input_pubkeys.append(pubkey)
+    return outpoints, input_pubkeys, [bytes.fromhex(output) for output in data["outputs"]]
