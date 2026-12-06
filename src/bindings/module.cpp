@@ -23,6 +23,7 @@
 #include "core/context.hpp"
 #include "core/inputs.hpp"
 #include "core/labels.hpp"
+#include "core/light_client.hpp"
 #include "core/limits.hpp"
 #include "core/receiver.hpp"
 #include "core/secure.hpp"
@@ -91,6 +92,8 @@ Error describe(sp::Status status) noexcept {
         case sp::Status::InvalidLabelTweak:
             return {.type = "InvalidLabelError",
                     .message = "label tweak is zero or not below the group order"};
+        case sp::Status::KTooLarge:
+            return {.type = "InvalidArgumentError", .message = "k must be below 2323"};
         case sp::Status::Ok:
         // The Python package sorts the labels before it calls scan_outputs.
         case sp::Status::LabelsNotAscending:
@@ -466,6 +469,75 @@ FoundList scan_outputs(const nb::bytes& smallest_outpoint, const nb::bytes& inpu
     return found_to_list(found, found_count);
 }
 
+// The tweak data of a transaction, or None if it is not a silent payment.
+std::optional<nb::bytes> create_tweak_data(const nb::bytes& smallest_outpoint,
+                                           const nb::bytes& input_pubkeys) {
+    if (smallest_outpoint.size() != sp::OUTPOINT_SIZE ||
+        input_pubkeys.size() % sp::COMPRESSED_PUBKEY_SIZE != 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    // Zero if there are more keys than a transaction can have.
+    const std::size_t scratch_size =
+        sp::tweak_data_scratch_size(input_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE);
+    if (scratch_size == 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    std::vector<std::uint8_t> buffer(sp::OUTPOINT_SIZE + input_pubkeys.size() +
+                                     sp::TWEAK_DATA_SIZE + scratch_size);
+    std::span<std::uint8_t> rest = buffer;
+    const auto outpoint = take_copy(rest, smallest_outpoint).first<sp::OUTPOINT_SIZE>();
+    const auto pubkeys = take_copy(rest, input_pubkeys);
+    const auto tweak_data = take(rest, sp::TWEAK_DATA_SIZE).first<sp::TWEAK_DATA_SIZE>();
+    bool found = false;
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::create_tweak_data(outpoint, pubkeys, tweak_data, found, rest);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    if (!found) {
+        return std::nullopt;
+    }
+    return nb::bytes(tweak_data.data(), tweak_data.size());
+}
+
+using CandidatesTuple = nb::typed<nb::tuple, nb::bytes, nb::bytes>;
+
+// (t_k, the candidate output keys back to back).
+CandidatesTuple create_candidate_outputs(const nb::bytes& scan_key, const nb::bytes& tweak_data,
+                                         const nb::bytes& spend_pubkeys, std::uint32_t k) {
+    if (scan_key.size() != sp::SECRET_KEY_SIZE || tweak_data.size() != sp::TWEAK_DATA_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (spend_pubkeys.size() % sp::COMPRESSED_PUBKEY_SIZE != 0 ||
+        spend_pubkeys.size() > sp::MAX_SPEND_PUBKEYS * sp::COMPRESSED_PUBKEY_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const std::size_t candidates_size =
+        spend_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE * sp::XONLY_PUBKEY_SIZE;
+    // The one allocation of this call; it holds the scan key and t_k.
+    SecretBuffer buffer(sp::SECRET_KEY_SIZE + sp::TWEAK_DATA_SIZE + spend_pubkeys.size() +
+                        sp::TWEAK_SIZE + candidates_size);
+    std::span<std::uint8_t> rest = buffer.bytes();
+    const auto scan = take_copy(rest, scan_key).first<sp::SECRET_KEY_SIZE>();
+    const auto tweak = take_copy(rest, tweak_data).first<sp::TWEAK_DATA_SIZE>();
+    const auto spend = take_copy(rest, spend_pubkeys);
+    const auto t_k = take(rest, sp::TWEAK_SIZE).first<sp::TWEAK_SIZE>();
+    const auto candidates = take(rest, candidates_size);
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::create_candidate_outputs(scan, tweak, spend, k, t_k, candidates);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    return nb::make_tuple(nb::bytes(t_k.data(), t_k.size()),
+                          nb::bytes(candidates.data(), candidates.size()));
+}
+
 const char* version() noexcept {
     static_assert(sizeof(PYSP_VERSION) > 1, "the build sets the version");
     return PYSP_VERSION;
@@ -486,6 +558,8 @@ void add_constants(nb::module_& m) {
     m.attr("MAX_RECIPIENTS") = sp::MAX_RECIPIENTS;
     m.attr("MAX_TAPROOT_OUTPUTS") = sp::MAX_TAPROOT_OUTPUTS;
     m.attr("MAX_LABELS") = sp::MAX_LABELS;
+    m.attr("TWEAK_DATA_SIZE") = sp::TWEAK_DATA_SIZE;
+    m.attr("MAX_SPEND_PUBKEYS") = sp::MAX_SPEND_PUBKEYS;
 }
 
 }  // namespace
@@ -516,4 +590,9 @@ NB_MODULE(_native, m) {
     m.def("scan_outputs", &scan_outputs, "smallest_outpoint"_a, "input_pubkeys"_a, "outputs"_a,
           "scan_key"_a, "spend_pubkey"_a, "labels"_a, "label_tweaks"_a,
           "Return (output, tweak, label) for each output that belongs to the recipient.");
+    m.def("create_tweak_data", &create_tweak_data, "smallest_outpoint"_a, "input_pubkeys"_a,
+          "Return input_hash * A, or None for a transaction that is not a silent payment.");
+    m.def("create_candidate_outputs", &create_candidate_outputs, "scan_key"_a, "tweak_data"_a,
+          "spend_pubkeys"_a, "k"_a,
+          "Return (t_k, the output keys B + t_k * G for the spend public keys, back to back).");
 }

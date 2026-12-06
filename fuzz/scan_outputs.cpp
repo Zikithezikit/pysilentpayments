@@ -3,7 +3,8 @@
 // - a round trip: the fuzzer chooses how many outputs a sender pays to one
 //   recipient, which of them go to a label, and the outputs of others that
 //   sit between them. The scan must find each payment, in the order of k,
-//   with its label.
+//   with its label, and the light-client helpers must give the same output
+//   key for each k.
 // - raw input: every argument comes from the fuzzer. The scan may fail only
 //   with a status that names a bad argument, and reports only outputs and
 //   labels it was given.
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "core/labels.hpp"
+#include "core/light_client.hpp"
 #include "core/limits.hpp"
 #include "core/receiver.hpp"
 #include "core/sender.hpp"
@@ -174,6 +176,32 @@ Bytes create_outputs(const std::vector<Payment>& payments) {
     return outputs;
 }
 
+// A light client gets the same output keys from the tweak data: for each k,
+// the candidate for the spend public key that was paid.
+void check_candidates(const Arguments& arguments, const std::vector<Payment>& payments,
+                      std::span<const std::uint8_t> created) {
+    std::array<std::uint8_t, sp::TWEAK_DATA_SIZE> tweak_data{};
+    bool found = false;
+    Bytes scratch(
+        sp::tweak_data_scratch_size(arguments.input_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE));
+    fuzz::require(sp::create_tweak_data(
+                      std::span(arguments.smallest_outpoint).first<sp::OUTPOINT_SIZE>(),
+                      arguments.input_pubkeys, tweak_data, found, scratch) == sp::Status::Ok);
+    fuzz::require(found);
+    for (std::size_t k = 0; k < payments.size(); ++k) {
+        const auto spend_pubkey =
+            std::span(payments.at(k).recipient).last<sp::COMPRESSED_PUBKEY_SIZE>();
+        Tweak t_k{};
+        std::array<std::uint8_t, sp::XONLY_PUBKEY_SIZE> candidate{};
+        fuzz::require(
+            sp::create_candidate_outputs(std::span(arguments.scan_key).first<sp::SECRET_KEY_SIZE>(),
+                                         tweak_data, spend_pubkey, static_cast<std::uint32_t>(k),
+                                         t_k, candidate) == sp::Status::Ok);
+        fuzz::require(std::ranges::equal(
+            candidate, created.subspan(k * sp::XONLY_PUBKEY_SIZE, sp::XONLY_PUBKEY_SIZE)));
+    }
+}
+
 void round_trip(fuzz::Input& input) {
     std::vector<Payment> payments(1 + (input.byte() % MAX_PAYMENTS));
     std::vector<std::pair<Label, Tweak>> labels;
@@ -206,6 +234,7 @@ void round_trip(fuzz::Input& input) {
             std::span(created).subspan(k * sp::XONLY_PUBKEY_SIZE, sp::XONLY_PUBKEY_SIZE)));
         fuzz::require(std::ranges::equal(item.last<sp::LABEL_SIZE>(), payments.at(k).label));
     }
+    check_candidates(arguments, payments, created);
 }
 
 // True if `item` is one of the items of `list`.

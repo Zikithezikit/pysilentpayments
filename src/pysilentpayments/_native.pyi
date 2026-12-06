@@ -26,6 +26,10 @@ MAX_TAPROOT_OUTPUTS: int = 23255
 
 MAX_LABELS: int = 1000000
 
+TWEAK_DATA_SIZE: int = 33
+
+MAX_SPEND_PUBKEYS: int = 1000001
+
 def version() -> str:
     """Version of the package this module was built from."""
 
@@ -55,4 +59,14 @@ def create_outputs(smallest_outpoint: bytes, taproot_keys: tuple[bytes, ...], pl
 def scan_outputs(smallest_outpoint: bytes, input_pubkeys: bytes, outputs: bytes, scan_key: bytes, spend_pubkey: bytes, labels: bytes, label_tweaks: tuple[bytes, ...]) -> list[tuple[bytes, bytes, bytes | None]]:
     """
     Return (output, tweak, label) for each output that belongs to the recipient.
+    """
+
+def create_tweak_data(smallest_outpoint: bytes, input_pubkeys: bytes) -> bytes | None:
+    """
+    Return input_hash * A, or None for a transaction that is not a silent payment.
+    """
+
+def create_candidate_outputs(scan_key: bytes, tweak_data: bytes, spend_pubkeys: bytes, k: int) -> tuple[bytes, bytes]:
+    """
+    Return (t_k, the output keys B + t_k * G for the spend public keys, back to back).
     """

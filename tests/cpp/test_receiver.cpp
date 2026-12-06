@@ -12,6 +12,7 @@
 
 #include "core/context.hpp"
 #include "core/labels.hpp"
+#include "core/light_client.hpp"
 #include "core/limits.hpp"
 #include "core/receiver.hpp"
 #include "core/status.hpp"
@@ -44,6 +45,9 @@ constexpr std::string_view SIMPLE_OUTPUT =
     "3e9fce73d4e77a4809908e3c3a2e54ee147b9312dc5044a193d1fc85de46e3c1";
 constexpr std::string_view SIMPLE_TWEAK =
     "f438b40179a3c4262de12986c0e6cce0634007cdc79c1dcd3e20b9ebc2e7eef6";
+// Its tweak data, input_hash * A.
+constexpr std::string_view SIMPLE_TWEAK_DATA =
+    "024ac253c216532e961988e2a8ce266a447c894c781e52ef6cee902361db960004";
 
 // The cases with labels have the same smallest outpoint and another second
 // input.
@@ -192,6 +196,64 @@ void check_refused(const Transaction& transaction, sp::Status expected) {
     CHECK(result.count == 0);
     CHECK(test::all_zero(result.found));
     CHECK(result.scratch_is_zero);
+}
+
+struct TweakData {
+    sp::Status status = sp::Status::Internal;
+    bool found = false;
+    std::array<std::uint8_t, sp::TWEAK_DATA_SIZE> data{};
+    bool scratch_is_zero = false;
+};
+
+TweakData tweak_data_of(const Transaction& transaction) {
+    REQUIRE(sp::context_init() == sp::Status::Ok);
+    constexpr std::uint8_t MARKER = 0xA5;
+    Bytes scratch(
+        sp::tweak_data_scratch_size(transaction.input_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE),
+        MARKER);
+    TweakData result;
+    result.data.fill(MARKER);
+    result.status = sp::create_tweak_data(transaction.smallest, transaction.input_pubkeys,
+                                          result.data, result.found, scratch);
+    result.scratch_is_zero = test::all_zero(scratch);
+    return result;
+}
+
+struct Candidates {
+    sp::Status status = sp::Status::Internal;
+    Tweak t_k{};
+    Bytes keys;
+
+    [[nodiscard]] bool key_is(std::size_t index, std::string_view hex) const {
+        return std::ranges::equal(
+            std::span(keys).subspan(index * sp::XONLY_PUBKEY_SIZE, sp::XONLY_PUBKEY_SIZE),
+            test::from_hex<sp::XONLY_PUBKEY_SIZE>(hex));
+    }
+};
+
+// Calls create_candidate_outputs with outputs of the right sizes, filled with
+// a marker first.
+Candidates candidates_for(
+    std::span<const std::uint8_t, sp::TWEAK_DATA_SIZE> tweak_data, const Bytes& spend_pubkeys,
+    std::uint32_t k,
+    const test::SecretKey& scan_key = test::from_hex<sp::SECRET_KEY_SIZE>(SCAN_KEY)) {
+    REQUIRE(sp::context_init() == sp::Status::Ok);
+    constexpr std::uint8_t MARKER = 0xA5;
+    Candidates result;
+    result.t_k.fill(MARKER);
+    result.keys.assign(spend_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE * sp::XONLY_PUBKEY_SIZE,
+                       MARKER);
+    result.status = sp::create_candidate_outputs(scan_key, tweak_data, spend_pubkeys, k, result.t_k,
+                                                 result.keys);
+    return result;
+}
+
+Bytes labeled_spend_pubkey(std::uint32_t m) {
+    const auto spend = test::from_hex<sp::COMPRESSED_PUBKEY_SIZE>(SPEND_PUBKEY);
+    test::PublicKey labeled{};
+    REQUIRE(sp::create_labeled_spend_pubkey(spend, label_and_tweak(m).first, labeled) ==
+            sp::Status::Ok);
+    return {labeled.begin(), labeled.end()};
 }
 
 }  // namespace
@@ -409,4 +471,134 @@ TEST_CASE("a scan finds at most one output per k, up to K_max") {
     CHECK(sp::max_found_outputs(1) == 1);
     CHECK(sp::max_found_outputs(sp::K_MAX) == sp::K_MAX);
     CHECK(sp::max_found_outputs(sp::MAX_TAPROOT_OUTPUTS) == sp::K_MAX);
+}
+
+TEST_CASE("create_tweak_data gives the tweak data of a BIP-352 vector") {
+    const TweakData result = tweak_data_of(simple());
+    REQUIRE(result.status == sp::Status::Ok);
+    CHECK(result.found);
+    CHECK(result.data == test::from_hex<sp::TWEAK_DATA_SIZE>(SIMPLE_TWEAK_DATA));
+    CHECK(result.scratch_is_zero);
+}
+
+TEST_CASE("create_tweak_data finds none for a transaction that is not a silent payment") {
+    Transaction transaction = simple();
+    transaction.input_pubkeys.clear();
+    const TweakData no_keys = tweak_data_of(transaction);
+    CHECK(no_keys.status == sp::Status::Ok);
+    CHECK_FALSE(no_keys.found);
+    CHECK(test::all_zero(no_keys.data));
+
+    const test::PublicKey point = test::valid_point(1);
+    const test::PublicKey negation = test::negated(point);
+    transaction.input_pubkeys =
+        test::concat(Bytes(point.begin(), point.end()), Bytes(negation.begin(), negation.end()));
+    const TweakData at_infinity = tweak_data_of(transaction);
+    CHECK(at_infinity.status == sp::Status::Ok);
+    CHECK_FALSE(at_infinity.found);
+    CHECK(test::all_zero(at_infinity.data));
+    CHECK(at_infinity.scratch_is_zero);
+}
+
+TEST_CASE("create_tweak_data checks its arguments") {
+    Transaction bad_key = simple();
+    bad_key.input_pubkeys.at(sp::COMPRESSED_PUBKEY_SIZE) = 0x04;
+    const TweakData refused = tweak_data_of(bad_key);
+    CHECK(refused.status == sp::Status::InvalidPublicKey);
+    CHECK_FALSE(refused.found);
+    CHECK(test::all_zero(refused.data));
+    CHECK(refused.scratch_is_zero);
+
+    const Transaction valid = simple();
+    std::array<std::uint8_t, sp::TWEAK_DATA_SIZE> out{};
+    bool found = false;
+    Bytes scratch(sp::tweak_data_scratch_size(sp::MAX_INPUTS));
+    const auto status = [&](std::span<const std::uint8_t> keys, std::span<std::uint8_t> memory) {
+        return sp::create_tweak_data(valid.smallest, keys, out, found, memory);
+    };
+    const std::span<std::uint8_t> memory(scratch);
+    const std::size_t needed = sp::tweak_data_scratch_size(2);
+    CHECK(status(valid.input_pubkeys, memory.first(needed)) == sp::Status::Ok);
+    // An odd address: the arrays in the scratch are aligned inside it.
+    CHECK(status(valid.input_pubkeys, memory.subspan(1, needed)) == sp::Status::Ok);
+    CHECK(status(valid.input_pubkeys, {}) == sp::Status::InvalidLength);
+    CHECK(status(std::span(valid.input_pubkeys).first(sp::COMPRESSED_PUBKEY_SIZE + 1), memory) ==
+          sp::Status::InvalidLength);
+    const Bytes too_many = test::repeat(items({INPUT_PUBKEY_A}), sp::MAX_INPUTS + 1);
+    CHECK(status(too_many, memory) == sp::Status::InvalidLength);
+
+    CHECK(sp::tweak_data_scratch_size(1) > 0);
+    CHECK(sp::tweak_data_scratch_size(1) < sp::tweak_data_scratch_size(2));
+    CHECK(sp::tweak_data_scratch_size(sp::MAX_INPUTS + 1) == 0);
+}
+
+TEST_CASE("create_candidate_outputs agrees with the outputs of the BIP-352 vectors") {
+    SUBCASE("k = 0 for the plain address") {
+        const auto tweak_data = test::from_hex<sp::TWEAK_DATA_SIZE>(SIMPLE_TWEAK_DATA);
+        const Candidates result = candidates_for(tweak_data, items({SPEND_PUBKEY}), 0);
+        REQUIRE(result.status == sp::Status::Ok);
+        CHECK(result.t_k == test::from_hex<sp::TWEAK_SIZE>(SIMPLE_TWEAK));
+        CHECK(result.key_is(0, SIMPLE_OUTPUT));
+    }
+    SUBCASE("k = 0 and k = 1 for the address and its change label") {
+        const TweakData tweak_data = tweak_data_of(with_change());
+        REQUIRE(tweak_data.found);
+        const Bytes spend_pubkeys =
+            test::concat(items({SPEND_PUBKEY}), labeled_spend_pubkey(CHANGE_LABEL));
+        const Candidates first = candidates_for(tweak_data.data, spend_pubkeys, 0);
+        REQUIRE(first.status == sp::Status::Ok);
+        CHECK(first.t_k == test::from_hex<sp::TWEAK_SIZE>(UNLABELED_TWEAK));
+        CHECK(first.key_is(0, UNLABELED_OUTPUT));
+        const Candidates second = candidates_for(tweak_data.data, spend_pubkeys, 1);
+        REQUIRE(second.status == sp::Status::Ok);
+        CHECK(second.key_is(1, LABELED_OUTPUT));
+        CHECK(second.t_k != first.t_k);
+    }
+}
+
+TEST_CASE("create_candidate_outputs checks its arguments") {
+    const auto tweak_data = test::from_hex<sp::TWEAK_DATA_SIZE>(SIMPLE_TWEAK_DATA);
+    const Bytes spend_pubkeys = items({SPEND_PUBKEY});
+    const auto check_refused = [](const Candidates& result, sp::Status expected) {
+        CHECK(result.status == expected);
+        CHECK(test::all_zero(result.t_k));
+        CHECK(test::all_zero(result.keys));
+    };
+
+    const Bytes order = items({GROUP_ORDER});
+    for (const Bytes& bad :
+         {Bytes(sp::SECRET_KEY_SIZE, 0x00), order, Bytes(sp::SECRET_KEY_SIZE, 0xFF)}) {
+        test::SecretKey scan_key{};
+        std::ranges::copy(bad, scan_key.begin());
+        check_refused(candidates_for(tweak_data, spend_pubkeys, 0, scan_key),
+                      sp::Status::InvalidSecretKey);
+    }
+    auto not_a_point = tweak_data;
+    not_a_point.front() = 0x04;
+    check_refused(candidates_for(not_a_point, spend_pubkeys, 0), sp::Status::InvalidPublicKey);
+    const Bytes bad_spend =
+        test::concat(spend_pubkeys, Bytes(not_a_point.begin(), not_a_point.end()));
+    check_refused(candidates_for(tweak_data, bad_spend, 0), sp::Status::InvalidPublicKey);
+
+    // A recipient does not look beyond K_max.
+    CHECK(candidates_for(tweak_data, spend_pubkeys, sp::K_MAX - 1).status == sp::Status::Ok);
+    check_refused(candidates_for(tweak_data, spend_pubkeys, sp::K_MAX), sp::Status::KTooLarge);
+
+    // Without spend public keys there is only t_k.
+    const Candidates none = candidates_for(tweak_data, {}, 0);
+    CHECK(none.status == sp::Status::Ok);
+    CHECK(none.t_k == test::from_hex<sp::TWEAK_SIZE>(SIMPLE_TWEAK));
+
+    const auto scan_key = test::from_hex<sp::SECRET_KEY_SIZE>(SCAN_KEY);
+    Tweak t_k{};
+    Bytes two(2 * sp::XONLY_PUBKEY_SIZE);
+    CHECK(sp::create_candidate_outputs(scan_key, tweak_data, spend_pubkeys, 0, t_k, two) ==
+          sp::Status::InvalidLength);
+    CHECK(sp::create_candidate_outputs(
+              scan_key, tweak_data, std::span(spend_pubkeys).first(sp::COMPRESSED_PUBKEY_SIZE - 1),
+              0, t_k, {}) == sp::Status::InvalidLength);
+    const Bytes too_many = test::repeat(spend_pubkeys, sp::MAX_SPEND_PUBKEYS + 1);
+    Bytes many((sp::MAX_SPEND_PUBKEYS + 1) * sp::XONLY_PUBKEY_SIZE);
+    CHECK(sp::create_candidate_outputs(scan_key, tweak_data, too_many, 0, t_k, many) ==
+          sp::Status::InvalidLength);
 }
