@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native
+from pysilentpayments import _native, raw
 
 OUTPOINT_SIZE = 36
 TWEAK_DATA_SIZE = 33
@@ -25,7 +25,7 @@ def recipient_keys(data: dict[str, Any]) -> tuple[bytes, bytes, dict[bytes, byte
     """Return the scan key, spend public key and label table of a receiving vector."""
     scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
     spend_key = int.from_bytes(bytes.fromhex(data["key_material"]["spend_priv_key"]), "big")
-    labels = dict(sp.create_label(scan_key, m) for m in data["labels"])
+    labels = dict(raw.create_label(scan_key, m) for m in data["labels"])
     return scan_key, bip352.public_key(spend_key), labels
 
 
@@ -47,7 +47,7 @@ def test_tweak_data_of_every_receiving_vector() -> None:
     assert len(cases) == 32
     for comment, data, expected in cases:
         outpoints, input_pubkeys, _ = bip352.transaction(data)
-        tweak_data = sp.create_tweak_data(outpoints, input_pubkeys)
+        tweak_data = raw.create_tweak_data(outpoints, input_pubkeys)
         # The vectors have no tweak for a transaction that is not a silent payment.
         assert (None if tweak_data is None else tweak_data.hex()) == expected["tweak"], comment
     assert sum(expected["tweak"] is None for _, _, expected in cases) == 2
@@ -59,17 +59,17 @@ def test_candidates_agree_with_scanning() -> None:
     labeled = 0
     for comment, data, _ in bip352.receiving_cases():
         outpoints, input_pubkeys, outputs = bip352.transaction(data)
-        tweak_data = sp.create_tweak_data(outpoints, input_pubkeys)
+        tweak_data = raw.create_tweak_data(outpoints, input_pubkeys)
         scan_key, spend_pubkey, labels = recipient_keys(data)
         spend_pubkeys = [spend_pubkey]
-        spend_pubkeys += [sp.create_labeled_spend_pubkey(spend_pubkey, label) for label in labels]
-        found = sp.scan_outputs(
+        spend_pubkeys += [raw.create_labeled_spend_pubkey(spend_pubkey, label) for label in labels]
+        found = raw.scan_outputs(
             outpoints, input_pubkeys, outputs, scan_key, spend_pubkey, labels=labels
         )
         # A scan finds outputs in the order of k.
         for k, (output, tweak, label) in enumerate(found):
             assert tweak_data is not None, comment
-            t_k, candidates = sp.create_candidate_outputs(scan_key, tweak_data, spend_pubkeys, k=k)
+            t_k, candidates = raw.create_candidate_outputs(scan_key, tweak_data, spend_pubkeys, k=k)
             assert len(candidates) == len(spend_pubkeys)
             position = 0 if label is None else 1 + list(labels).index(label)
             assert candidates[position] == output, (comment, k)
@@ -103,7 +103,7 @@ def test_results_agree_with_the_reference(
     reference = bip352.load_reference()
     input_pubkeys = [bip352.public_key(key) for key in input_keys]
     spend_pubkeys = [bip352.public_key(key) for key in spend_keys]
-    tweak_data = sp.create_tweak_data(outpoints, input_pubkeys)
+    tweak_data = raw.create_tweak_data(outpoints, input_pubkeys)
 
     # BIP-352, "Scanning", in the reference's arithmetic.
     input_sum = sum(input_keys) % bip352.group_order()
@@ -125,7 +125,7 @@ def test_results_agree_with_the_reference(
             shared_secret.to_bytes_compressed() + k.to_bytes(K_SIZE, "big"),
         )
     )
-    result = sp.create_candidate_outputs(bip352.secret_key(scan), tweak_data, spend_pubkeys, k=k)
+    result = raw.create_candidate_outputs(bip352.secret_key(scan), tweak_data, spend_pubkeys, k=k)
     assert result == (
         t_k.to_bytes(),
         [(key * reference.G + t_k * reference.G).to_bytes_xonly() for key in spend_keys],
@@ -136,84 +136,84 @@ def test_a_transaction_that_is_not_a_silent_payment_has_no_tweak_data() -> None:
     outpoints = [bytes(OUTPOINT_SIZE), bytes([1]) * OUTPOINT_SIZE]
     key = bip352.public_key(7)
     negated = bytes([key[0] ^ 1]) + key[1:]
-    assert sp.create_tweak_data(outpoints, []) is None
-    assert sp.create_tweak_data(outpoints, [key, negated]) is None
+    assert raw.create_tweak_data(outpoints, []) is None
+    assert raw.create_tweak_data(outpoints, [key, negated]) is None
     # Only the sum counts: the two cancel, and the third is left.
     other = bip352.public_key(8)
-    assert sp.create_tweak_data([*outpoints, outpoints[0]], [key, negated, other]) == (
-        sp.create_tweak_data(outpoints, [other])
+    assert raw.create_tweak_data([*outpoints, outpoints[0]], [key, negated, other]) == (
+        raw.create_tweak_data(outpoints, [other])
     )
 
 
 def test_the_largest_transaction_has_tweak_data() -> None:
     key = bip352.public_key(1)
     outpoints = [bytes(OUTPOINT_SIZE)] * MAX_INPUTS
-    tweak_data = sp.create_tweak_data(outpoints, [key] * MAX_INPUTS)
+    tweak_data = raw.create_tweak_data(outpoints, [key] * MAX_INPUTS)
     assert tweak_data is not None
     assert len(tweak_data) == TWEAK_DATA_SIZE
     with pytest.raises(sp.InvalidArgumentError, match="outpoints must have at most 24390 items"):
-        sp.create_tweak_data([*outpoints, outpoints[0]], [key])
+        raw.create_tweak_data([*outpoints, outpoints[0]], [key])
     with pytest.raises(sp.InvalidArgumentError, match="input_pubkeys must have at most 24390"):
-        sp.create_tweak_data(outpoints, [key] * (MAX_INPUTS + 1))
+        raw.create_tweak_data(outpoints, [key] * (MAX_INPUTS + 1))
 
 
 def test_create_tweak_data_refuses_bad_arguments() -> None:
     outpoint = bytes(OUTPOINT_SIZE)
     key = bip352.public_key(1)
     with pytest.raises(sp.InvalidArgumentError, match="outpoints must not be empty"):
-        sp.create_tweak_data([], [])
+        raw.create_tweak_data([], [])
     with pytest.raises(sp.InvalidArgumentError, match="more input public keys than outpoints"):
-        sp.create_tweak_data([outpoint], [key, key])
+        raw.create_tweak_data([outpoint], [key, key])
     with pytest.raises(sp.InvalidArgumentError, match=r"outpoints\[0\] must be 36 bytes long"):
-        sp.create_tweak_data([outpoint[1:]], [key])
+        raw.create_tweak_data([outpoint[1:]], [key])
     with pytest.raises(sp.InvalidArgumentError, match=r"input_pubkeys\[0\] must be 33 bytes"):
-        sp.create_tweak_data([outpoint], [key[1:]])
+        raw.create_tweak_data([outpoint], [key[1:]])
     with pytest.raises(sp.InvalidTypeError):
-        sp.create_tweak_data([outpoint], [key.hex()])  # type: ignore[list-item]
+        raw.create_tweak_data([outpoint], [key.hex()])  # type: ignore[list-item]
     with pytest.raises(sp.InvalidKeyError, match="not a compressed point"):
-        sp.create_tweak_data([outpoint], [bytes([4]) + key[1:]])
+        raw.create_tweak_data([outpoint], [bytes([4]) + key[1:]])
 
 
 def test_k_is_below_k_max(simple: dict[str, Any]) -> None:
-    t_last, _ = sp.create_candidate_outputs(**simple, k=sp.K_MAX - 1)
-    t_first, _ = sp.create_candidate_outputs(**simple)
+    t_last, _ = raw.create_candidate_outputs(**simple, k=sp.K_MAX - 1)
+    t_first, _ = raw.create_candidate_outputs(**simple)
     assert t_last != t_first
     with pytest.raises(sp.InvalidArgumentError, match="k must be below 2323"):
-        sp.create_candidate_outputs(**simple, k=sp.K_MAX)
+        raw.create_candidate_outputs(**simple, k=sp.K_MAX)
     for bad in (-1, UINT32_MAX + 1):
         with pytest.raises(sp.InvalidArgumentError):
-            sp.create_candidate_outputs(**simple, k=bad)
+            raw.create_candidate_outputs(**simple, k=bad)
     for wrong_type in (True, 1.0, "0"):
         with pytest.raises(sp.InvalidTypeError):
-            sp.create_candidate_outputs(**simple, k=wrong_type)  # type: ignore[arg-type]
+            raw.create_candidate_outputs(**simple, k=wrong_type)  # type: ignore[arg-type]
 
 
 def test_create_candidate_outputs_refuses_bad_keys(simple: dict[str, Any]) -> None:
     order = bip352.secret_key(bip352.group_order())
     for bad_scan_key in (bytes(32), order):
         with pytest.raises(sp.InvalidKeyError, match="secret key is zero"):
-            sp.create_candidate_outputs(**{**simple, "scan_key": bad_scan_key})
+            raw.create_candidate_outputs(**{**simple, "scan_key": bad_scan_key})
     not_a_point = bytes([4]) + simple["tweak_data"][1:]
     with pytest.raises(sp.InvalidKeyError, match="not a compressed point"):
-        sp.create_candidate_outputs(**{**simple, "tweak_data": not_a_point})
+        raw.create_candidate_outputs(**{**simple, "tweak_data": not_a_point})
     spend_pubkeys = [*simple["spend_pubkeys"], not_a_point]
     with pytest.raises(sp.InvalidKeyError, match="not a compressed point"):
-        sp.create_candidate_outputs(**{**simple, "spend_pubkeys": spend_pubkeys})
+        raw.create_candidate_outputs(**{**simple, "spend_pubkeys": spend_pubkeys})
 
 
 def test_create_candidate_outputs_checks_sizes(simple: dict[str, Any]) -> None:
-    assert sp.create_candidate_outputs(**{**simple, "spend_pubkeys": []})[1] == []
+    assert raw.create_candidate_outputs(**{**simple, "spend_pubkeys": []})[1] == []
     for name in ("scan_key", "tweak_data"):
         with pytest.raises(sp.InvalidArgumentError, match=f"{name} must be"):
-            sp.create_candidate_outputs(**{**simple, name: simple[name][1:]})
+            raw.create_candidate_outputs(**{**simple, name: simple[name][1:]})
         with pytest.raises(sp.InvalidTypeError):
-            sp.create_candidate_outputs(**{**simple, name: simple[name].hex()})
+            raw.create_candidate_outputs(**{**simple, name: simple[name].hex()})
     short = [simple["spend_pubkeys"][0][1:]]
     with pytest.raises(sp.InvalidArgumentError, match=r"spend_pubkeys\[0\] must be 33 bytes"):
-        sp.create_candidate_outputs(**{**simple, "spend_pubkeys": short})
+        raw.create_candidate_outputs(**{**simple, "spend_pubkeys": short})
     too_many = simple["spend_pubkeys"] * (MAX_SPEND_PUBKEYS + 1)
     with pytest.raises(sp.InvalidArgumentError, match="at most 1000001 items"):
-        sp.create_candidate_outputs(**{**simple, "spend_pubkeys": too_many})
+        raw.create_candidate_outputs(**{**simple, "spend_pubkeys": too_many})
 
 
 def test_the_limits_are_the_ones_of_the_compiled_module() -> None:

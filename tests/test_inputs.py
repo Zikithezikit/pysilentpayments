@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native
+from pysilentpayments import _native, raw
 
 # BIP-341: the x coordinate of the point H, and the first byte of an annex.
 NUMS_H = bytes.fromhex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0")
@@ -79,7 +79,7 @@ def vector_inputs(direction: str) -> list[tuple[list[dict[str, Any]], dict[str, 
 def extract_from_vector(vin: dict[str, Any]) -> bytes | None:
     reference = bip352.load_reference()
     witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
-    return sp.extract_input_pubkey(
+    return raw.extract_input_pubkey(
         bytes.fromhex(vin["scriptSig"]),
         witness.scriptWitness.stack,
         bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"]),
@@ -168,8 +168,8 @@ def test_agrees_with_the_reference(
     assert len(inputs) == 12
     for script_sig, witness, script_pubkey in inputs.values():
         expected = reference_pubkey(script_sig, witness, script_pubkey)
-        assert sp.extract_input_pubkey(script_sig, witness, script_pubkey) == expected
-        assert sp.extract_input_pubkey(script_sig, tuple(witness), script_pubkey) == expected
+        assert raw.extract_input_pubkey(script_sig, witness, script_pubkey) == expected
+        assert raw.extract_input_pubkey(script_sig, tuple(witness), script_pubkey) == expected
 
 
 def test_each_kind_of_input_gives_the_expected_key(key: bytes) -> None:
@@ -189,7 +189,7 @@ def test_each_kind_of_input_gives_the_expected_key(key: bytes) -> None:
     for annex in (False, True):
         inputs = build_inputs(7, (b"", b"\x51"), 1, annex=annex)
         for kind, result in expected.items():
-            assert sp.extract_input_pubkey(*inputs[kind]) == result, kind
+            assert raw.extract_input_pubkey(*inputs[kind]) == result, kind
 
 
 def test_a_taproot_key_is_returned_with_the_even_prefix() -> None:
@@ -200,12 +200,12 @@ def test_a_taproot_key_is_returned_with_the_even_prefix() -> None:
         if point.to_bytes_compressed()[0] == 0x03
     )
     x_only: bytes = odd.to_bytes_xonly()
-    assert sp.extract_input_pubkey(b"", [SCHNORR_SIGNATURE], p2tr(x_only)) == b"\x02" + x_only
+    assert raw.extract_input_pubkey(b"", [SCHNORR_SIGNATURE], p2tr(x_only)) == b"\x02" + x_only
 
 
 def test_the_largest_control_block_is_accepted(key: bytes) -> None:
     witness = [b"\x51", control_block(key[1:], CONTROL_MAX_NODES)]
-    assert sp.extract_input_pubkey(b"", witness, p2tr(key[1:])) == b"\x02" + key[1:]
+    assert raw.extract_input_pubkey(b"", witness, p2tr(key[1:])) == b"\x02" + key[1:]
 
 
 def test_a_control_block_of_an_impossible_size_is_an_error(key: bytes) -> None:
@@ -218,37 +218,37 @@ def test_a_control_block_of_an_impossible_size_is_an_error(key: bytes) -> None:
     ]
     for block in bad_blocks:
         with pytest.raises(sp.InvalidInputError, match="control block has an invalid size"):
-            sp.extract_input_pubkey(b"", [b"\x51", block], script_pubkey)
+            raw.extract_input_pubkey(b"", [b"\x51", block], script_pubkey)
         with pytest.raises(sp.InvalidInputError, match="control block has an invalid size"):
-            sp.extract_input_pubkey(b"", [b"\x51", block, bytes([ANNEX_TAG])], script_pubkey)
+            raw.extract_input_pubkey(b"", [b"\x51", block, bytes([ANNEX_TAG])], script_pubkey)
 
 
 def test_extract_refuses_bad_arguments(key: bytes) -> None:
     script_pubkey = p2wpkh(hash160(key))
     witness = [SIGNATURE, key]
     with pytest.raises(sp.InvalidTypeError, match="script_sig must be bytes"):
-        sp.extract_input_pubkey("", witness, script_pubkey)  # type: ignore[arg-type]
+        raw.extract_input_pubkey("", witness, script_pubkey)  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidTypeError, match="script_pubkey must be bytes"):
-        sp.extract_input_pubkey(b"", witness, script_pubkey.hex())  # type: ignore[arg-type]
+        raw.extract_input_pubkey(b"", witness, script_pubkey.hex())  # type: ignore[arg-type]
     for not_a_list in (key, "witness", None, iter(witness)):
         with pytest.raises(sp.InvalidTypeError, match="witness must be a list or tuple"):
-            sp.extract_input_pubkey(b"", not_a_list, script_pubkey)  # type: ignore[arg-type]
+            raw.extract_input_pubkey(b"", not_a_list, script_pubkey)  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidTypeError, match=r"witness\[1\] must be bytes"):
-        sp.extract_input_pubkey(b"", [SIGNATURE, key.hex()], script_pubkey)  # type: ignore[list-item]
+        raw.extract_input_pubkey(b"", [SIGNATURE, key.hex()], script_pubkey)  # type: ignore[list-item]
 
 
 def test_extract_refuses_sizes_above_the_limits(key: bytes) -> None:
     script_pubkey = p2wpkh(hash160(key))
-    assert sp.extract_input_pubkey(bytes(MAX_SCRIPT_SIZE), [SIGNATURE, key], script_pubkey) == key
-    assert sp.extract_input_pubkey(b"", [], bytes(MAX_SCRIPT_SIZE)) is None
+    assert raw.extract_input_pubkey(bytes(MAX_SCRIPT_SIZE), [SIGNATURE, key], script_pubkey) == key
+    assert raw.extract_input_pubkey(b"", [], bytes(MAX_SCRIPT_SIZE)) is None
     with pytest.raises(sp.InvalidArgumentError, match="script_sig must be at most 10000 bytes"):
-        sp.extract_input_pubkey(bytes(MAX_SCRIPT_SIZE + 1), [], script_pubkey)
+        raw.extract_input_pubkey(bytes(MAX_SCRIPT_SIZE + 1), [], script_pubkey)
     with pytest.raises(sp.InvalidArgumentError, match="script_pubkey must be at most 10000 bytes"):
-        sp.extract_input_pubkey(b"", [], bytes(MAX_SCRIPT_SIZE + 1))
+        raw.extract_input_pubkey(b"", [], bytes(MAX_SCRIPT_SIZE + 1))
     with pytest.raises(sp.InvalidArgumentError, match=r"witness\[0\] must be at most 4000000"):
-        sp.extract_input_pubkey(b"", [bytes(MAX_WITNESS_SIZE + 1), key], script_pubkey)
+        raw.extract_input_pubkey(b"", [bytes(MAX_WITNESS_SIZE + 1), key], script_pubkey)
     with pytest.raises(sp.InvalidArgumentError, match="witness must have at most 4000000 items"):
-        sp.extract_input_pubkey(b"", [b""] * (MAX_WITNESS_SIZE + 1), script_pubkey)
+        raw.extract_input_pubkey(b"", [b""] * (MAX_WITNESS_SIZE + 1), script_pubkey)
 
 
 def test_the_limits_are_the_ones_of_the_compiled_module() -> None:
@@ -264,7 +264,7 @@ def test_spends_future_segwit() -> None:
     op_2, op_16 = 0x52, 0x60
     for version_opcode in range(op_2, op_16 + 1):
         for size in (2, 20, 32, 40):
-            assert sp.spends_future_segwit(witness_program(version_opcode, size))
+            assert raw.spends_future_segwit(witness_program(version_opcode, size))
     not_future = [
         b"",
         witness_program(0x00, 20),
@@ -279,15 +279,15 @@ def test_spends_future_segwit() -> None:
         p2sh(bytes(20)),
     ]
     for script_pubkey in not_future:
-        assert not sp.spends_future_segwit(script_pubkey)
+        assert not raw.spends_future_segwit(script_pubkey)
 
 
 def test_spends_future_segwit_refuses_bad_arguments() -> None:
     with pytest.raises(sp.InvalidTypeError, match="script_pubkey must be bytes"):
-        sp.spends_future_segwit("5220")  # type: ignore[arg-type]
+        raw.spends_future_segwit("5220")  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidArgumentError, match="script_pubkey must be at most 10000 bytes"):
-        sp.spends_future_segwit(bytes(MAX_SCRIPT_SIZE + 1))
-    assert not sp.spends_future_segwit(bytes(MAX_SCRIPT_SIZE))
+        raw.spends_future_segwit(bytes(MAX_SCRIPT_SIZE + 1))
+    assert not raw.spends_future_segwit(bytes(MAX_SCRIPT_SIZE))
 
 
 def test_the_compiled_module_checks_again(key: bytes) -> None:

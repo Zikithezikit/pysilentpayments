@@ -8,7 +8,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native
+from pysilentpayments import _native, raw
 
 OUTPOINT_SIZE = 36
 # SEC 1: the first byte of a compressed point with an odd Y coordinate.
@@ -47,7 +47,7 @@ def sending_arguments(sending: dict[str, Any]) -> Arguments:
         outpoints.append(bip352.outpoint(vin["txid"], vin["vout"]))
         witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
         script_pubkey = bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"])
-        pubkey = sp.extract_input_pubkey(
+        pubkey = raw.extract_input_pubkey(
             bytes.fromhex(vin["scriptSig"]), witness.scriptWitness.stack, script_pubkey
         )
         if pubkey is None:
@@ -88,10 +88,10 @@ def test_every_sending_vector() -> None:
         if error is not None:
             assert expected_sets == [[]]
             with pytest.raises(error):
-                sp.create_outputs(*arguments)
+                raw.create_outputs(*arguments)
             failed.append(case["comment"])
             continue
-        outputs = [output.hex() for output in sp.create_outputs(*arguments)]
+        outputs = [output.hex() for output in raw.create_outputs(*arguments)]
         assert len(outputs) == len(arguments[3])
         assert any(set(outputs) == set(expected) for expected in expected_sets), case["comment"]
         succeeded += 1
@@ -109,12 +109,12 @@ def test_the_group_limit_is_k_max(k_max_send: Arguments) -> None:
     all_outputs = set(case["receiving"][0]["given"]["outputs"])
     assert len(all_outputs) == sp.K_MAX + 1
 
-    outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients[: sp.K_MAX])
+    outputs = raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients[: sp.K_MAX])
     assert len(set(outputs)) == sp.K_MAX
     assert {output.hex() for output in outputs} < all_outputs
 
     with pytest.raises(sp.RecipientLimitError, match="more than 2323 recipients share a scan"):
-        sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+        raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
 
 
 def test_the_group_limit_counts_recipients_with_the_same_scan_key(k_max_send: Arguments) -> None:
@@ -128,24 +128,24 @@ def test_the_group_limit_counts_recipients_with_the_same_scan_key(k_max_send: Ar
     scattered = [other_scan, *recipients[:half], other_scan, *([other_spend] * half), other_scan]
     assert len(scattered) == sp.K_MAX + 4
     with pytest.raises(sp.RecipientLimitError):
-        sp.create_outputs(outpoints, taproot_keys, plain_keys, scattered)
+        raw.create_outputs(outpoints, taproot_keys, plain_keys, scattered)
 
     # One recipient fewer in that group, and one more in the other.
     scattered[1] = other_scan
-    outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, scattered)
+    outputs = raw.create_outputs(outpoints, taproot_keys, plain_keys, scattered)
     assert len(set(outputs)) == len(scattered)
-    alone = sp.create_outputs(outpoints, taproot_keys, plain_keys, [other_scan] * 4)
+    alone = raw.create_outputs(outpoints, taproot_keys, plain_keys, [other_scan] * 4)
     assert [outputs[0], outputs[1], outputs[half + 1], outputs[-1]] == alone
 
 
 def test_outputs_come_in_the_order_of_the_recipients(simple_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, (first,) = simple_send
     second: Recipient = (bip352.public_key(5), bip352.public_key(6))
-    mixed = sp.create_outputs(outpoints, taproot_keys, plain_keys, [first, second, first])
-    first_group = sp.create_outputs(outpoints, taproot_keys, plain_keys, [first, first])
-    (second_group,) = sp.create_outputs(outpoints, taproot_keys, plain_keys, [second])
+    mixed = raw.create_outputs(outpoints, taproot_keys, plain_keys, [first, second, first])
+    first_group = raw.create_outputs(outpoints, taproot_keys, plain_keys, [first, first])
+    (second_group,) = raw.create_outputs(outpoints, taproot_keys, plain_keys, [second])
     assert mixed == [first_group[0], second_group, first_group[1]]
-    assert sp.create_outputs(outpoints, taproot_keys, plain_keys, (second, first, first)) == [
+    assert raw.create_outputs(outpoints, taproot_keys, plain_keys, (second, first, first)) == [
         second_group,
         *first_group,
     ]
@@ -153,17 +153,19 @@ def test_outputs_come_in_the_order_of_the_recipients(simple_send: Arguments) -> 
 
 def test_the_order_of_the_outpoints_does_not_matter(simple_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, recipients = simple_send
-    expected = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
-    assert sp.create_outputs(outpoints[::-1], taproot_keys, plain_keys, recipients) == expected
-    assert sp.create_outputs(tuple(outpoints), taproot_keys, plain_keys, recipients) == expected
+    expected = raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+    assert raw.create_outputs(outpoints[::-1], taproot_keys, plain_keys, recipients) == expected
+    assert raw.create_outputs(tuple(outpoints), taproot_keys, plain_keys, recipients) == expected
     # An input without a key counts if its outpoint is the smallest.
     smaller = bytes(OUTPOINT_SIZE)
     assert smaller < min(outpoints)
     assert (
-        sp.create_outputs([*outpoints, smaller], taproot_keys, plain_keys, recipients) != expected
+        raw.create_outputs([*outpoints, smaller], taproot_keys, plain_keys, recipients) != expected
     )
     larger = bytes([0xFF]) * OUTPOINT_SIZE
-    assert sp.create_outputs([larger, *outpoints], taproot_keys, plain_keys, recipients) == expected
+    assert (
+        raw.create_outputs([larger, *outpoints], taproot_keys, plain_keys, recipients) == expected
+    )
 
 
 secret_keys = st.integers(min_value=1, max_value=bip352.group_order() - 1).map(bip352.secret_key)
@@ -236,9 +238,9 @@ def test_agrees_with_the_reference(
     if not expected:
         # The reference returns no outputs when the keys sum to zero.
         with pytest.raises(sp.OutputCreationError):
-            sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+            raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
         return
-    outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+    outputs = raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
     assert len(outputs) == len(recipients)
     assert all(len(output) == XONLY_PUBKEY_SIZE for output in outputs)
     assert sorted(output.hex() for output in outputs) == sorted(expected)
@@ -255,18 +257,18 @@ def test_the_largest_transaction_is_accepted() -> None:
     plain_keys = [bip352.secret_key(4)] * (MAX_INPUTS - len(taproot_keys))
     outpoints = [bytes(OUTPOINT_SIZE)] * MAX_INPUTS
 
-    outputs = sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+    outputs = raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
     assert len(set(outputs)) == MAX_RECIPIENTS
 
     with pytest.raises(sp.InvalidArgumentError, match="recipients must have at most 23255 items"):
-        sp.create_outputs(outpoints, taproot_keys, plain_keys, [*recipients, recipients[0]])
+        raw.create_outputs(outpoints, taproot_keys, plain_keys, [*recipients, recipients[0]])
     with pytest.raises(sp.InvalidArgumentError, match="outpoints must have at most 24390 items"):
-        sp.create_outputs([*outpoints, outpoints[0]], taproot_keys, plain_keys, recipients)
+        raw.create_outputs([*outpoints, outpoints[0]], taproot_keys, plain_keys, recipients)
     for name in ("taproot_secret_keys", "plain_secret_keys"):
         too_many = [bip352.secret_key(3)] * (MAX_INPUTS + 1)
         arguments = (too_many, []) if name.startswith("taproot") else ([], too_many)
         with pytest.raises(sp.InvalidArgumentError, match=f"{name} must have at most 24390"):
-            sp.create_outputs(outpoints, *arguments, recipients)
+            raw.create_outputs(outpoints, *arguments, recipients)
 
 
 def test_the_limits_are_the_ones_of_the_compiled_module() -> None:
@@ -279,7 +281,7 @@ def test_the_limits_are_the_ones_of_the_compiled_module() -> None:
 def test_no_secret_key_means_no_eligible_input(simple_send: Arguments) -> None:
     outpoints, _, _, recipients = simple_send
     with pytest.raises(sp.NoEligibleInputsError, match="no secret key of an eligible input"):
-        sp.create_outputs(outpoints, [], [], recipients)
+        raw.create_outputs(outpoints, [], [], recipients)
     with pytest.raises(sp.NoEligibleInputsError, match="no secret key of an eligible input"):
         _native.create_outputs(outpoints[0], (), (), b"".join(recipients[0]))
 
@@ -289,7 +291,7 @@ def test_keys_that_sum_to_zero_give_no_outputs(simple_send: Arguments) -> None:
     key = 0x1234
     negated_key = bip352.group_order() - key
     with pytest.raises(sp.OutputCreationError, match="the input keys sum to zero") as raised:
-        sp.create_outputs(
+        raw.create_outputs(
             outpoints, [], [bip352.secret_key(key), bip352.secret_key(negated_key)], recipients
         )
     assert bip352.secret_key(key).hex() not in str(raised.value)
@@ -297,11 +299,13 @@ def test_keys_that_sum_to_zero_give_no_outputs(simple_send: Arguments) -> None:
     # key whose point has an odd Y cancels itself when it is also a plain key,
     odd = next(k for k in range(1, 20) if bip352.public_key(k)[0] == ODD_Y_PREFIX)
     with pytest.raises(sp.OutputCreationError, match="the input keys sum to zero"):
-        sp.create_outputs(outpoints, [bip352.secret_key(odd)], [bip352.secret_key(odd)], recipients)
+        raw.create_outputs(
+            outpoints, [bip352.secret_key(odd)], [bip352.secret_key(odd)], recipients
+        )
     # and a taproot key and its negation add up to twice one of them.
-    assert sp.create_outputs(
+    assert raw.create_outputs(
         outpoints, [bip352.secret_key(key), bip352.secret_key(negated_key)], [], recipients
-    ) == sp.create_outputs(outpoints, [bip352.secret_key(key)] * 2, [], recipients)
+    ) == raw.create_outputs(outpoints, [bip352.secret_key(key)] * 2, [], recipients)
 
 
 def test_secret_keys_out_of_range_are_refused(simple_send: Arguments) -> None:
@@ -312,7 +316,7 @@ def test_secret_keys_out_of_range_are_refused(simple_send: Arguments) -> None:
             with pytest.raises(
                 sp.InvalidKeyError, match="secret key is zero or not below"
             ) as raised:
-                sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
+                raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)
             assert bad_key.hex() not in str(raised.value)
             assert good_keys[0].hex() not in str(raised.value)
 
@@ -324,23 +328,23 @@ def test_recipient_keys_that_are_not_points_are_refused(simple_send: Arguments) 
     for bad_key in (not_a_point, uncompressed_prefix):
         for recipient in ((bad_key, spend_pubkey), (scan_pubkey, bad_key)):
             with pytest.raises(sp.InvalidKeyError, match="public key is not a compressed point"):
-                sp.create_outputs(outpoints, taproot_keys, plain_keys, [recipient])
+                raw.create_outputs(outpoints, taproot_keys, plain_keys, [recipient])
 
 
 def test_create_outputs_refuses_bad_outpoints(simple_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, recipients = simple_send
     for not_a_list in (outpoints[0], None, iter(outpoints)):
         with pytest.raises(sp.InvalidTypeError, match="outpoints must be a list or tuple"):
-            sp.create_outputs(not_a_list, taproot_keys, plain_keys, recipients)  # type: ignore[arg-type]
+            raw.create_outputs(not_a_list, taproot_keys, plain_keys, recipients)  # type: ignore[arg-type]
     with pytest.raises(sp.InvalidArgumentError, match="outpoints must not be empty"):
-        sp.create_outputs([], taproot_keys, plain_keys, recipients)
+        raw.create_outputs([], taproot_keys, plain_keys, recipients)
     with pytest.raises(sp.InvalidTypeError, match=r"outpoints\[1\] must be bytes"):
-        sp.create_outputs([outpoints[0], outpoints[1].hex()], taproot_keys, plain_keys, recipients)  # type: ignore[list-item]
+        raw.create_outputs([outpoints[0], outpoints[1].hex()], taproot_keys, plain_keys, recipients)  # type: ignore[list-item]
     for wrong_size in (OUTPOINT_SIZE - 1, OUTPOINT_SIZE + 1):
         with pytest.raises(sp.InvalidArgumentError, match=r"outpoints\[0\] must be 36 bytes"):
-            sp.create_outputs([bytes(wrong_size)], taproot_keys, plain_keys, recipients)
+            raw.create_outputs([bytes(wrong_size)], taproot_keys, plain_keys, recipients)
     with pytest.raises(sp.InvalidArgumentError, match="more secret keys than outpoints"):
-        sp.create_outputs(outpoints[:1], taproot_keys, plain_keys, recipients)
+        raw.create_outputs(outpoints[:1], taproot_keys, plain_keys, recipients)
 
 
 def test_create_outputs_refuses_bad_secret_keys(simple_send: Arguments) -> None:
@@ -348,7 +352,7 @@ def test_create_outputs_refuses_bad_secret_keys(simple_send: Arguments) -> None:
 
     def call(name: str, secret_keys: object) -> list[bytes]:
         taproot, plain = (secret_keys, []) if name.startswith("taproot") else ([], secret_keys)
-        return sp.create_outputs(outpoints, taproot, plain, recipients)  # type: ignore[arg-type]
+        return raw.create_outputs(outpoints, taproot, plain, recipients)  # type: ignore[arg-type]
 
     for name in ("taproot_secret_keys", "plain_secret_keys"):
         for not_a_list in (keys[0], None, iter(keys)):
@@ -366,7 +370,7 @@ def test_create_outputs_refuses_bad_recipients(simple_send: Arguments) -> None:
     outpoints, taproot_keys, plain_keys, ((scan_pubkey, spend_pubkey),) = simple_send
 
     def call(recipients: object) -> list[bytes]:
-        return sp.create_outputs(outpoints, taproot_keys, plain_keys, recipients)  # type: ignore[arg-type]
+        return raw.create_outputs(outpoints, taproot_keys, plain_keys, recipients)  # type: ignore[arg-type]
 
     for not_a_list in (scan_pubkey + spend_pubkey, None, iter([(scan_pubkey, spend_pubkey)])):
         with pytest.raises(sp.InvalidTypeError, match="recipients must be a list or tuple"):
@@ -411,4 +415,4 @@ def test_the_compiled_module_checks_again(simple_send: Arguments) -> None:
     with pytest.raises(TypeError, match="secret keys and tweaks must be bytes"):
         _native.create_outputs(smallest, (keys[0].hex(),), (), recipient)  # type: ignore[arg-type]
     outputs = _native.create_outputs(smallest, (), tuple(keys), recipient)
-    assert [outputs] == sp.create_outputs(outpoints, [], keys, [(scan_pubkey, spend_pubkey)])
+    assert [outputs] == raw.create_outputs(outpoints, [], keys, [(scan_pubkey, spend_pubkey)])
