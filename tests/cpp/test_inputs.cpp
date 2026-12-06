@@ -3,12 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include "core/hash160.hpp"
 #include "core/inputs.hpp"
+#include "core/keys.hpp"
 #include "core/limits.hpp"
 #include "core/status.hpp"
 
@@ -46,6 +48,15 @@ Bytes xonly(const test::PublicKey& key) {
 Bytes hash_of(const test::PublicKey& key) {
     std::array<std::uint8_t, sp::HASH160_SIZE> hash{};
     sp::hash160(key, hash);
+    return {hash.begin(), hash.end()};
+}
+
+Bytes hash_of_script(const Bytes& script) {
+    REQUIRE(script.size() == sp::P2WPKH_SCRIPT_SIZE);
+    std::array<std::uint8_t, sp::P2WPKH_SCRIPT_SIZE> fixed{};
+    std::ranges::copy(script, fixed.begin());
+    std::array<std::uint8_t, sp::HASH160_SIZE> hash{};
+    sp::hash160(fixed, hash);
     return {hash.begin(), hash.end()};
 }
 
@@ -361,6 +372,126 @@ TEST_CASE("a P2PKH scriptSig of the largest size full of key prefixes is scanned
     Bytes script_sig(sp::MAX_SCRIPT_SIZE, 0x02);
     std::copy(key.begin(), key.end(), script_sig.begin());
     check_found({script_sig, p2pkh(hash_of(key)), {}}, key);
+}
+
+namespace {
+
+sp::Status match(const Bytes& script_pubkey, const test::SecretKey& secret_key,
+                 sp::InputKeyKind& kind) {
+    return sp::match_secret_key(script_pubkey, secret_key, kind);
+}
+
+sp::Status match(const Bytes& script_pubkey, const test::SecretKey& secret_key) {
+    sp::InputKeyKind kind = sp::InputKeyKind::Plain;
+    return match(script_pubkey, secret_key, kind);
+}
+
+Bytes script_of(std::string_view hex) {
+    Bytes script(hex.size() / 2);
+    for (std::size_t i = 0; i < script.size(); ++i) {
+        script.at(i) = test::from_hex<1>(hex.substr(2 * i, 2)).front();
+    }
+    return script;
+}
+
+// The key of the first input of "Simple send: two inputs".
+test::SecretKey vector_key() {
+    return test::from_hex<sp::SECRET_KEY_SIZE>(
+        "eadc78165ff1f8ea94ad7cfdc54990738a4c53f6e0507b42154201b8e5dff3b1");
+}
+
+}  // namespace
+
+// Inputs of the sending cases of the BIP-352 test vectors, each with the
+// secret key the vectors give for it.
+TEST_CASE("match_secret_key accepts the eligible inputs of the BIP-352 vectors") {
+    struct Case {
+        const char* script_pubkey;
+        const char* secret_key;
+        sp::InputKeyKind kind;
+    };
+    const std::vector<Case> cases = {
+        // "Simple send: two inputs"
+        {"76a91419c2f3ae0ca3b642bd3e49598b8da89f50c1416188ac",
+         "eadc78165ff1f8ea94ad7cfdc54990738a4c53f6e0507b42154201b8e5dff3b1",
+         sp::InputKeyKind::Plain},
+        // "Skip invalid P2SH inputs"
+        {"a9148629db5007d5fcfbdbb466637af09daf9125969387",
+         "eadc78165ff1f8ea94ad7cfdc54990738a4c53f6e0507b42154201b8e5dff3b1",
+         sp::InputKeyKind::Plain},
+        // "Input keys sum up to zero / point at infinity"
+        {"00149d9e24f9fab4e35bf1a6df4b46cb533296ac0792",
+         "a6df6a0bb448992a301df4258e06a89fe7cf7146f59ac3bd5ff26083acb22ceb",
+         sp::InputKeyKind::Plain},
+        // "Single recipient: taproot only with mixed even/odd y-values", one
+        // key of each parity.
+        {"51205a1e61f898173040e20616d43e9f496fba90338a39faa1ed98fcbaeee4dd9be5",
+         "eadc78165ff1f8ea94ad7cfdc54990738a4c53f6e0507b42154201b8e5dff3b1",
+         sp::InputKeyKind::Taproot},
+        {"51208c8d23d4764feffcd5e72e380802540fa0f88e3d62ad5e0b47955f74d7b283c4",
+         "1d37787c2b7116ee983e9f9c13269df29091b391c04db94239e0d2bc2182c3bf",
+         sp::InputKeyKind::Taproot},
+    };
+    for (const Case& entry : cases) {
+        CAPTURE(entry.script_pubkey);
+        const Bytes script = script_of(entry.script_pubkey);
+        const auto key = test::from_hex<sp::SECRET_KEY_SIZE>(entry.secret_key);
+        sp::InputKeyKind kind = entry.kind == sp::InputKeyKind::Plain ? sp::InputKeyKind::Taproot
+                                                                      : sp::InputKeyKind::Plain;
+        REQUIRE(match(script, key, kind) == sp::Status::Ok);
+        CHECK(kind == entry.kind);
+        // The last byte of the hash or of the x-only key.
+        Bytes changed = script;
+        changed.at(script.size() - (script.front() == 0xa9 || script.front() == 0x76 ? 3 : 1)) ^=
+            0x01;
+        CHECK(match(changed, key) == sp::Status::SecretKeyMismatch);
+    }
+}
+
+TEST_CASE("match_secret_key refuses the inputs of the BIP-352 vectors that do not count") {
+    // "P2PKH and P2WPKH Uncompressed Keys are skipped": the hash of an
+    // uncompressed key.
+    CHECK(match(script_of("00140423f731a07491364e8dce98b7c00bda63336950"),
+                test::from_hex<sp::SECRET_KEY_SIZE>(
+                    "72b8ae09175ca7977f04993e651d88681ed932dfb92c5158cdf0161dd23fda6e")) ==
+          sp::Status::SecretKeyMismatch);
+    // "Skip invalid P2SH inputs": a P2SH script that is not P2WPKH.
+    CHECK(match(script_of("a9141044ddc6cea09e4ac40fbec2ba34ad62de6db25b87"), vector_key()) ==
+          sp::Status::SecretKeyMismatch);
+}
+
+TEST_CASE("match_secret_key refuses another key and other scripts") {
+    test::PublicKey own{};
+    REQUIRE(sp::create_public_key(vector_key(), own) == sp::Status::Ok);
+    const test::PublicKey other = test::valid_point(12);
+
+    for (const test::PublicKey& key : {own, other}) {
+        const Bytes hash = hash_of(key);
+        const sp::Status expected = key == own ? sp::Status::Ok : sp::Status::SecretKeyMismatch;
+        CHECK(match(p2pkh(hash), vector_key()) == expected);
+        CHECK(match(p2wpkh(hash), vector_key()) == expected);
+        CHECK(match(p2sh(hash_of_script(p2wpkh(hash))), vector_key()) == expected);
+        CHECK(match(p2tr(xonly(key)), vector_key()) == expected);
+        // The key hash itself in a P2SH script, without the P2WPKH script.
+        CHECK(match(p2sh(hash), vector_key()) == sp::Status::SecretKeyMismatch);
+        // P2PK, P2WSH, SegWit version 2 and a template with one more byte.
+        CHECK(match(concat({push(bytes_of(key)), {0xac}}), vector_key()) ==
+              sp::Status::SecretKeyMismatch);
+        CHECK(match(concat({{0x00, 0x20}, Bytes(32, 0x44)}), vector_key()) ==
+              sp::Status::SecretKeyMismatch);
+        CHECK(match(concat({{0x52, 0x20}, xonly(key)}), vector_key()) ==
+              sp::Status::SecretKeyMismatch);
+        CHECK(match(concat({p2wpkh(hash), {0x00}}), vector_key()) == sp::Status::SecretKeyMismatch);
+    }
+    CHECK(match({}, vector_key()) == sp::Status::SecretKeyMismatch);
+}
+
+TEST_CASE("match_secret_key refuses invalid keys and long scripts") {
+    const Bytes script = p2wpkh(Bytes(sp::HASH160_SIZE, 0x55));
+    CHECK(match(script, test::secret_key(0x00)) == sp::Status::InvalidSecretKey);
+    CHECK(match(script, test::secret_key(0xff)) == sp::Status::InvalidSecretKey);
+    CHECK(match(Bytes(sp::MAX_SCRIPT_SIZE, 0x00), vector_key()) == sp::Status::SecretKeyMismatch);
+    CHECK(match(Bytes(sp::MAX_SCRIPT_SIZE + 1, 0x00), vector_key()) == sp::Status::InvalidLength);
 }
 
 TEST_CASE("spends_future_segwit") {

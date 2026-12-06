@@ -42,6 +42,9 @@ enum class Status : std::uint8_t {
     // k is K_max or more. A recipient does not look further (BIP-352,
     // "Scanning").
     KTooLarge,
+    // A secret key does not match the scriptPubKey of the output its input
+    // spends, or the script is of a kind BIP-352 does not count.
+    SecretKeyMismatch,
     RandomnessUnavailable,
     Internal,
 };

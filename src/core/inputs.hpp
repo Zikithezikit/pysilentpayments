@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 
+#include "core/keys.hpp"
 #include "core/limits.hpp"
 #include "core/status.hpp"
 
@@ -34,6 +35,21 @@ struct InputKey {
 // key is not a compressed point on the curve, is not an error: `out.found`
 // stays false.
 [[nodiscard]] Status extract_input_key(const InputView& input, InputKey& out) noexcept;
+
+// How the secret key of an eligible input counts when a sender creates outputs
+// (BIP-352, "Creating outputs"): the key of a P2TR input is negated if its
+// public key has an odd Y coordinate, the others are taken as they are.
+enum class InputKeyKind : std::uint8_t { Taproot, Plain };
+
+// For a sender: whether `secret_key` signs for `script_pubkey`, the script of
+// the output an input spends, and how it counts. A P2TR output key must be the
+// x-only public key of the secret key. P2PKH and P2WPKH hold the HASH160 of
+// the compressed public key, P2SH the HASH160 of the P2WPKH script of that
+// hash. Anything else is SecretKeyMismatch: a key that does not match, an
+// uncompressed key, and every other kind of script. `kind` is set when the
+// status is Ok.
+[[nodiscard]] Status match_secret_key(std::span<const std::uint8_t> script_pubkey,
+                                      SecretKeyView secret_key, InputKeyKind& kind) noexcept;
 
 // BIP-352, "Scanning silent payment eligible transactions": a transaction that
 // spends an output with a SegWit version above 1 is not eligible. True if

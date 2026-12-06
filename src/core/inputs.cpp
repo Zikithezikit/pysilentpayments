@@ -36,9 +36,12 @@ constexpr std::uint8_t ODD_PREFIX = 0x03;
 constexpr std::size_t P2PKH_HASH_OFFSET = 3;
 constexpr std::size_t P2PKH_SIZE = P2PKH_HASH_OFFSET + HASH160_SIZE + 2;
 // OP_HASH160 <20 bytes> OP_EQUAL
-constexpr std::size_t P2SH_SIZE = 2 + HASH160_SIZE + 1;
+constexpr std::size_t P2SH_HASH_OFFSET = 2;
+constexpr std::size_t P2SH_SIZE = P2SH_HASH_OFFSET + HASH160_SIZE + 1;
 // OP_0 <20 bytes>
-constexpr std::size_t P2WPKH_SIZE = 2 + HASH160_SIZE;
+constexpr std::size_t P2WPKH_HASH_OFFSET = 2;
+constexpr std::size_t P2WPKH_SIZE = P2WPKH_HASH_OFFSET + HASH160_SIZE;
+static_assert(P2WPKH_SIZE == P2WPKH_SCRIPT_SIZE);
 // OP_1 <32 bytes>
 constexpr std::size_t P2TR_KEY_OFFSET = 2;
 constexpr std::size_t P2TR_SIZE = P2TR_KEY_OFFSET + XONLY_SIZE;
@@ -240,7 +243,52 @@ static_assert(XONLY_SIZE + 1 == COMPRESSED_PUBKEY_SIZE);
     return accept_key(candidate, out);
 }
 
+[[nodiscard]] Status require_equal(Bytes ours, Bytes theirs) noexcept {
+    return std::ranges::equal(ours, theirs) ? Status::Ok : Status::SecretKeyMismatch;
+}
+
+// P2PKH, P2WPKH and P2SH-P2WPKH commit to the HASH160 of the public key.
+[[nodiscard]] Status match_key_hash(Bytes script_pubkey, PublicKeyView pubkey) noexcept {
+    std::array<std::uint8_t, HASH160_SIZE> hash{};
+    hash160(pubkey, hash);
+    if (is_p2pkh(script_pubkey)) {
+        return require_equal(hash, script_pubkey.subspan(P2PKH_HASH_OFFSET, HASH160_SIZE));
+    }
+    if (is_p2wpkh(script_pubkey)) {
+        return require_equal(hash, script_pubkey.subspan(P2WPKH_HASH_OFFSET));
+    }
+    if (!is_p2sh(script_pubkey)) {
+        return Status::SecretKeyMismatch;
+    }
+    // The redeem script of P2SH-P2WPKH is the P2WPKH script of the key hash.
+    std::array<std::uint8_t, P2WPKH_SCRIPT_SIZE> redeem_script{OP_0, HASH160_SIZE};
+    std::ranges::copy(hash, std::span(redeem_script).subspan<P2WPKH_HASH_OFFSET>().begin());
+    hash160(redeem_script, hash);
+    return require_equal(hash, script_pubkey.subspan(P2SH_HASH_OFFSET, HASH160_SIZE));
+}
+
 }  // namespace
+
+Status match_secret_key(Bytes script_pubkey, SecretKeyView secret_key,
+                        InputKeyKind& kind) noexcept {
+    if (script_pubkey.size() > MAX_SCRIPT_SIZE) {
+        return Status::InvalidLength;
+    }
+    // The public key is computed in constant time; everything after it
+    // compares public data.
+    std::array<std::uint8_t, COMPRESSED_PUBKEY_SIZE> pubkey{};
+    if (const Status status = create_public_key(secret_key, pubkey); status != Status::Ok) {
+        return status;
+    }
+    if (is_p2tr(script_pubkey)) {
+        kind = InputKeyKind::Taproot;
+        // BIP-341: the output key is the X coordinate, with either parity.
+        return require_equal(std::span(pubkey).subspan<1>(),
+                             script_pubkey.subspan(P2TR_KEY_OFFSET));
+    }
+    kind = InputKeyKind::Plain;
+    return match_key_hash(script_pubkey, pubkey);
+}
 
 Status extract_input_key(const InputView& input, InputKey& out) noexcept {
     out = InputKey{};

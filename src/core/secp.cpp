@@ -891,6 +891,26 @@ Status check_public_key(PublicKeyView key) noexcept {
     return Status::Ok;
 }
 
+Status create_public_key(SecretKeyView secret_key,
+                         std::span<std::uint8_t, COMPRESSED_PUBKEY_SIZE> public_key) noexcept {
+    if (g_context.ctx == nullptr) {
+        return Status::Internal;
+    }
+    const CallGuard guard;
+    secp256k1_pubkey point{};
+    // Fails only for a key that is zero or not below the group order.
+    if (secp256k1_ec_pubkey_create(g_context.ctx, &point, secret_key.data()) != 1) {
+        return Status::InvalidSecretKey;
+    }
+    if (const Status status = serialize_pubkey(public_key, point); status != Status::Ok) {
+        return status;
+    }
+    if (!guard.clean()) {
+        return Status::Internal;
+    }
+    return Status::Ok;
+}
+
 Status create_label(SecretKeyView scan_key, std::uint32_t m,
                     std::span<std::uint8_t, LABEL_SIZE> label,
                     std::span<std::uint8_t, TWEAK_SIZE> label_tweak) noexcept {

@@ -22,6 +22,7 @@
 #include "core/address.hpp"
 #include "core/context.hpp"
 #include "core/inputs.hpp"
+#include "core/keys.hpp"
 #include "core/labels.hpp"
 #include "core/light_client.hpp"
 #include "core/limits.hpp"
@@ -94,6 +95,9 @@ Error describe(sp::Status status) noexcept {
                     .message = "label tweak is zero or not below the group order"};
         case sp::Status::KTooLarge:
             return {.type = "InvalidArgumentError", .message = "k must be below 2323"};
+        case sp::Status::SecretKeyMismatch:
+            return {.type = "InvalidKeyError",
+                    .message = "secret key does not match the scriptPubKey its input spends"};
         case sp::Status::Ok:
         // The Python package sorts the labels before it calls scan_outputs.
         case sp::Status::LabelsNotAscending:
@@ -129,6 +133,20 @@ sp::SecretBytes<sp::SECRET_KEY_SIZE> copy_secret_key(const nb::bytes& value) {
     sp::SecretBytes<sp::SECRET_KEY_SIZE> out;
     std::memcpy(out.bytes().data(), value.data(), sp::SECRET_KEY_SIZE);
     return out;
+}
+
+nb::bytes create_public_key(const nb::bytes& secret_key) {
+    const auto key = copy_secret_key(secret_key);
+    std::array<std::uint8_t, sp::COMPRESSED_PUBKEY_SIZE> pubkey{};
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::create_public_key(key.bytes(), pubkey);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    return nb::bytes(pubkey.data(), pubkey.size());
 }
 
 nb::str encode_address(const nb::bytes& scan_pubkey, const nb::bytes& spend_pubkey,
@@ -259,6 +277,27 @@ std::optional<nb::bytes> extract_input_pubkey(const nb::bytes& script_sig,
         return std::nullopt;
     }
     return nb::bytes(key.key.data(), key.key.size());
+}
+
+// True if the key is that of a P2TR input, false for the other eligible kinds.
+bool match_secret_key(const nb::bytes& script_pubkey, const nb::bytes& secret_key) {
+    if (script_pubkey.size() > sp::MAX_SCRIPT_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    std::vector<std::uint8_t> script;
+    script.reserve(script_pubkey.size());
+    const std::span<const std::uint8_t> script_view = append_copy(script, script_pubkey);
+    const auto key = copy_secret_key(secret_key);
+    sp::InputKeyKind kind = sp::InputKeyKind::Plain;
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::match_secret_key(script_view, key.bytes(), kind);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    return kind == sp::InputKeyKind::Taproot;
 }
 
 bool spends_future_segwit(const nb::bytes& script_pubkey) {
@@ -571,6 +610,8 @@ NB_MODULE(_native, m) {
 
     add_constants(m);
     m.def("version", &version, "Version of the package this module was built from.");
+    m.def("create_public_key", &create_public_key, "secret_key"_a,
+          "Return the compressed public key of a secret key.");
     m.def("encode_address", &encode_address, "scan_pubkey"_a, "spend_pubkey"_a, "hrp"_a,
           "Encode a version 0 silent payment address.");
     m.def("decode_address", &decode_address, "address"_a,
@@ -582,6 +623,8 @@ NB_MODULE(_native, m) {
     m.def("extract_input_pubkey", &extract_input_pubkey, "script_sig"_a, "script_pubkey"_a,
           "witness_items"_a, "witness_last"_a, "witness_second_last"_a,
           "Return the public key an input adds to the shared secret, or None.");
+    m.def("match_secret_key", &match_secret_key, "script_pubkey"_a, "secret_key"_a,
+          "Check that a secret key signs for a scriptPubKey; True if it is P2TR.");
     m.def("spends_future_segwit", &spends_future_segwit, "script_pubkey"_a,
           "True if the script is a witness program with a version above 1.");
     m.def("create_outputs", &create_outputs, "smallest_outpoint"_a, "taproot_keys"_a,

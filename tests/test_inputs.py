@@ -100,6 +100,23 @@ def test_input_pub_keys_match_in_every_sending_vector() -> None:
         assert [key.hex() for key in keys if key is not None] == expected["input_pub_keys"]
 
 
+def test_secret_keys_match_the_eligible_inputs_of_every_sending_vector() -> None:
+    reference = bip352.load_reference()
+    eligible = 0
+    for vins, _ in vector_inputs("sending"):
+        for vin in vins:
+            script_pubkey = bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"])
+            secret_key = bytes.fromhex(vin["private_key"])
+            if extract_from_vector(vin) is None:
+                with pytest.raises(sp.InvalidKeyError, match="does not match the scriptPubKey"):
+                    _native.match_secret_key(script_pubkey, secret_key)
+                continue
+            eligible += 1
+            taproot = reference.is_p2tr(script_pubkey)
+            assert _native.match_secret_key(script_pubkey, secret_key) is taproot
+    assert eligible == 56
+
+
 def test_the_inputs_of_the_receiving_vectors_agree_with_the_reference() -> None:
     reference = bip352.load_reference()
     cases = vector_inputs("receiving")
@@ -306,4 +323,12 @@ def test_the_compiled_module_checks_again(key: bytes) -> None:
             _native.extract_input_pubkey(*arguments)
     with pytest.raises(sp.InvalidArgumentError, match="wrong length"):
         _native.spends_future_segwit(too_long)
+    secret_key = bip352.secret_key(7)
+    with pytest.raises(sp.InvalidArgumentError, match="wrong length"):
+        _native.match_secret_key(too_long, secret_key)
+    with pytest.raises(sp.InvalidArgumentError, match="wrong length"):
+        _native.match_secret_key(script_pubkey, bytes(31))
+    with pytest.raises(sp.InvalidKeyError, match="zero or not below the group order"):
+        _native.match_secret_key(script_pubkey, bytes(32))
+    assert _native.match_secret_key(script_pubkey, secret_key) is False
     assert _native.extract_input_pubkey(b"", script_pubkey, 2, key, SIGNATURE) == key

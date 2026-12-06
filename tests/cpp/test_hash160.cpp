@@ -31,6 +31,16 @@ TEST_CASE("hash160 matches the P2PKH inputs of the BIP-352 vectors") {
           test::from_hex<sp::HASH160_SIZE>("d9317c66f54ff0a152ec50b1d19c25be50c8e159"));
 }
 
+// The P2SH-P2WPKH input of "Skip invalid P2SH inputs" in the BIP-352 test
+// vectors: the redeem script in the scriptSig, the hash in the scriptPubKey.
+TEST_CASE("hash160 matches a P2SH-P2WPKH input of the BIP-352 vectors") {
+    Hash hash{};
+    sp::hash160(
+        test::from_hex<sp::P2WPKH_SCRIPT_SIZE>("001419c2f3ae0ca3b642bd3e49598b8da89f50c14161"),
+        hash);
+    CHECK(hash == test::from_hex<sp::HASH160_SIZE>("8629db5007d5fcfbdbb466637af09daf91259693"));
+}
+
 TEST_CASE("hash160 depends on every byte of the key") {
     test::PublicKey key = test::valid_point(1);
     const Hash original = hash_of(key);

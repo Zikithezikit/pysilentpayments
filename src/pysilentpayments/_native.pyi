@@ -33,6 +33,9 @@ MAX_SPEND_PUBKEYS: int = 1000001
 def version() -> str:
     """Version of the package this module was built from."""
 
+def create_public_key(secret_key: bytes) -> bytes:
+    """Return the compressed public key of a secret key."""
+
 def encode_address(scan_pubkey: bytes, spend_pubkey: bytes, hrp: str) -> str:
     """Encode a version 0 silent payment address."""
 
@@ -47,6 +50,9 @@ def create_labeled_spend_pubkey(spend_pubkey: bytes, label: bytes) -> bytes:
 
 def extract_input_pubkey(script_sig: bytes, script_pubkey: bytes, witness_items: int, witness_last: bytes, witness_second_last: bytes) -> bytes | None:
     """Return the public key an input adds to the shared secret, or None."""
+
+def match_secret_key(script_pubkey: bytes, secret_key: bytes) -> bool:
+    """Check that a secret key signs for a scriptPubKey; True if it is P2TR."""
 
 def spends_future_segwit(script_pubkey: bytes) -> bool:
     """True if the script is a witness program with a version above 1."""
