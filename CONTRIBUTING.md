@@ -45,6 +45,43 @@ pytest                                             # Python tests
 
 pytest runs against the installed package, so install again after a change.
 
+Two more checks run in CI but not in the gate, because they need a build of
+their own:
+
+```bash
+scripts/sanitize.sh     # the Python tests under ASan, UBSan and LeakSanitizer
+scripts/coverage.sh     # line coverage of the C++ core, at least 95 percent
+```
+
+`scripts/sanitize.sh` works on Linux with GCC. It builds the extension with
+the sanitizers into its own virtual environment under `build/sanitize`,
+preloads the sanitizer runtimes into Python, and runs pytest with Python's
+allocator switched to malloc. `tools/check_sanitizer_reports.py` then fails
+the run on any sanitizer error and on any leak whose stack passes through the
+extension, except the strings CPython interns while it imports the module and
+never frees. Leaks of the interpreter itself are not ours and are ignored.
+
+`scripts/coverage.sh` needs GCC and gcovr. The C++ tests cannot reach every
+line of the core, and the lines they miss are of these kinds:
+
+- a failed call to a libsecp256k1 function that its header documents as
+  "Returns: 1 always", or that fails only for arguments our checks have
+  already refused;
+- `CallGuard::clean()` failing, which happens only if the library reported an
+  illegal argument, that is, if a check of ours is missing;
+- a hash that is not a valid scalar, or another event the headers call
+  negligible;
+- the operating system failing to give random bytes;
+- a null pointer in a callback that we hand to the library, which it never
+  passes;
+- a check that a helper repeats from its only caller, or of a result whose
+  bound the library documents, such as the number of outputs a scan finds;
+- the setup of the context at import, where the library cannot fail with our
+  arguments, and the check that the illegal-argument callback is in place.
+
+A new line of the core that the tests cannot reach has to be one of these, or
+gets a test.
+
 ## Branching and PRs
 
 Development happens on `dev`. `main` is the default branch and holds releases.
@@ -124,6 +161,13 @@ The script builds everything, libsecp256k1 included, with AddressSanitizer and
 UndefinedBehaviorSanitizer, and keeps each corpus in `build/fuzz/corpus/`. It
 needs Clang. A parser you add or change gets a harness, or a new property in
 an existing one.
+
+CI runs each harness for a minute on every pull request. Before a release,
+run each one for at least 30 minutes:
+
+```bash
+CC=clang-21 CXX=clang++-21 scripts/fuzz.sh 1800
+```
 
 ## Licensing
 
