@@ -52,8 +52,13 @@ sdist.exclude = [".github/**", "AGENTS.md", "CLAUDE.md", "fuzz/**", "benchmarks/
 archs = ["auto64"]
 build-frontend = "build"
 config-settings = { "cmake.define.PYSP_WERROR" = "ON" }
-before-test = "python -m pip install -r {package}/requirements-test.txt"
-test-command = "python -m pytest {package}/tests"
+before-test = [
+    "python -m pip install -r {package}/requirements-test.txt",
+    "python {package}/scripts/fetch_vectors.py",
+]
+# The slow test runs the BIP's reference implementation on its own, without
+# the wheel, so the CI test jobs cover it.
+test-command = 'python -m pytest {package}/tests -m "not slow"'
 
 [tool.cibuildwheel.macos]
 # nanobind needs the C++17 aligned allocation functions of macOS 10.14.
@@ -61,7 +66,7 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "10.14" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tools"]
+pythonpath = ["tools", "scripts"]
 addopts = [
     "-ra",
     "--strict-markers",
@@ -71,6 +76,7 @@ addopts = [
     "--cov-report=term-missing:skip-covered",
     "--cov-fail-under=100",
 ]
+markers = ["slow: takes over a minute; left out of the per-wheel test runs only"]
 # Any warning fails the run.
 filterwarnings = ["error"]
 xfail_strict = true
@@ -79,6 +85,8 @@ xfail_strict = true
 files = ["src/pysilentpayments", "tests", "tools", "scripts"]
 mypy_path = "src"
 strict = true
+# The downloaded BIP reference code is upstream's, not ours.
+exclude = ["tests/vectors/external/"]
 
 [tool.ruff]
 line-length = 100

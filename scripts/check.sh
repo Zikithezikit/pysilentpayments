@@ -8,9 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python scripts/fetch_secp256k1.py
-# External vectors and the BIP reference (never committed). The script arrives
-# with the vector infrastructure; older commits do not have it.
-if [ -f scripts/fetch_vectors.py ]; then python scripts/fetch_vectors.py; fi
+# The BIP-352 vectors and reference implementation (never committed).
+python scripts/fetch_vectors.py
 
 # Tracked files and new files that are not ignored.
 list_files() { git ls-files --cached --others --exclude-standard "$@"; }

@@ -94,6 +94,19 @@ Development happens on `dev`. `main` is the default branch and holds releases.
   `repr`.
 - Validate every argument at the Python boundary and raise a typed error.
 
+## Test vectors
+
+The official BIP-352 vectors and the BIP's reference implementation are never
+committed. `scripts/fetch_vectors.py` downloads them from the bitcoin/bips
+commit pinned in `tests/vectors/manifest.json` into `tests/vectors/external/`
+and checks each file against its SHA-256. A missing or changed file fails the
+test run; no test is skipped for it.
+
+The reference implementation is the oracle for differential tests
+(`tests/bip352.py` loads it). It is slow: one vector case takes over a minute,
+and that test carries the `slow` marker. `pytest -m "not slow"` leaves it out
+while you iterate; the gate runs everything.
+
 ## Licensing
 
 pysilentpayments is licensed under MIT OR Apache-2.0, at the user's option.
