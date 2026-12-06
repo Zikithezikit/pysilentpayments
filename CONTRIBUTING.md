@@ -1,0 +1,108 @@
+# Contributing to pysilentpayments
+
+pysilentpayments is a Python package for Bitcoin Silent Payments (BIP-352).
+libsecp256k1's `silentpayments` module does the cryptography. This repository
+wraps it in a small C++20 core, binds that to Python with nanobind, and adds a
+typed Python API. This file covers how to work on the repository; `AGENTS.md`
+has the full rules and `CODING_STANDARD.md` the coding standard.
+
+## Development setup
+
+You need Python 3.12 or newer, a C++20 compiler, CMake 3.25 or newer, and git.
+The gate also needs clang-format and clang-tidy from LLVM 21 and cppcheck 2.19.
+
+```bash
+git clone https://github.com/Zikithezikit/pysilentpayments
+cd pysilentpayments
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+```
+
+libsecp256k1 is not committed and is not a submodule. The build fetches the
+commit pinned in `extern/secp256k1.json` into `extern/secp256k1/`; run
+`python scripts/fetch_secp256k1.py` to do it by hand.
+
+## Build and test
+
+```bash
+scripts/check.sh
+```
+
+That is the gate for every commit: ruff, clang-format, the coding-standard
+checker, a build with warnings as errors, the C++ tests, clang-tidy, cppcheck,
+mypy and pytest. CI runs the same script, and the tests again on Linux, macOS
+and Windows.
+
+The steps on their own:
+
+```bash
+pip install --no-build-isolation --no-deps . -Cbuild-dir=build/check \
+    -Ccmake.define.PYSP_WERROR=ON -Ccmake.define.PYSP_BUILD_TESTS=ON
+ctest --test-dir build/check --output-on-failure   # C++ tests
+pytest                                             # Python tests
+```
+
+pytest runs against the installed package, so install again after a change.
+
+## Branching and PRs
+
+Development happens on `dev`. `main` is the default branch and holds releases.
+
+- Branch from `dev` as `<type>/<issue>-<short-name>` (e.g.
+  `fix/49-label-range`), where `<type>` is the Conventional Commits type.
+- Open every PR against `dev`.
+- One issue (or less) per PR.
+- PRs are rebase-merged, so the reviewed commits land unchanged. Every commit
+  in a PR must pass the gate on its own, not just the tip.
+
+## Commits
+
+- Conventional Commits: `feat:`, `fix:`, `security:`, `test:`, `docs:`,
+  `ci:`, `build:`.
+- Never push directly to `main` or `dev`. Force-push only your own topic
+  branch (`git push --force-with-lease`).
+- Keep refactors separate from behavior changes.
+- Fix code in the commit that introduced it. When review or CI finds a
+  problem, make a fixup commit and fold it in:
+
+  ```bash
+  git commit --fixup=<sha-of-commit-being-fixed>
+  GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash dev
+  git push --force-with-lease
+  ```
+
+- Rebase onto the latest `dev` instead of merging `dev` into your branch.
+- To check every commit of the branch:
+
+  ```bash
+  git rebase --exec scripts/check.sh dev
+  ```
+
+## Code rules (the short list)
+
+- BIP-352 and the libsecp256k1 headers are the specification. Name the step
+  of the BIP in a comment where the code implements it.
+- Never weaken a check to make it pass: no loosened assertion, skipped vector
+  or disabled lint.
+- No runtime dependencies, and no cryptography of our own where libsecp256k1
+  provides it.
+- The core does not allocate, throw or loop without a bound. See
+  `CODING_STANDARD.md`.
+- Secret keys and values derived from them live in `sp::SecretBytes` and are
+  wiped on every path. They never appear in an exception, a log line or a
+  `repr`.
+- Validate every argument at the Python boundary and raise a typed error.
+
+## Licensing
+
+pysilentpayments is licensed under MIT OR Apache-2.0, at the user's option.
+Unless you say otherwise, a contribution you submit is licensed the same way,
+without extra terms. Do not paste in code under another license, and do not
+copy code from other Silent Payments implementations.
+
+## Reporting security issues
+
+Do not open a public issue for a security problem. Use GitHub's private
+vulnerability reporting (Security tab, "Report a vulnerability"); the details
+are in [SECURITY.md](SECURITY.md).
