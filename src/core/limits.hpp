@@ -43,8 +43,15 @@ inline constexpr std::size_t XONLY_PUBKEY_SIZE = 32;
 // A taproot output: eight bytes of amount, the length byte of the script,
 // then OP_1, a push of 32 bytes and the key (BIP-341).
 inline constexpr std::size_t P2TR_OUTPUT_SIZE = 8 + 1 + 2 + XONLY_PUBKEY_SIZE;
-// No transaction that fits in a block pays more silent payment outputs.
-inline constexpr std::size_t MAX_RECIPIENTS =
+// No transaction that fits in a block has more taproot outputs than this.
+inline constexpr std::size_t MAX_TAPROOT_OUTPUTS =
     MAX_BLOCK_WEIGHT / (WITNESS_SCALE_FACTOR * P2TR_OUTPUT_SIZE);
+// Every recipient gets a taproot output.
+inline constexpr std::size_t MAX_RECIPIENTS = MAX_TAPROOT_OUTPUTS;
+
+// The most labels one scan takes. BIP-352 sets no limit, since a label number
+// has 32 bits; this one bounds the memory of a call. A wallet that follows the
+// BIP's advice has a handful of labels.
+inline constexpr std::size_t MAX_LABELS = 1000000;
 
 }  // namespace sp

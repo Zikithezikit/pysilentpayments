@@ -29,6 +29,14 @@ Nothing is released yet.
   recipient. It raises `NoEligibleInputsError` without a secret key,
   `RecipientLimitError` when more than `K_MAX` (2323) recipients share a scan
   key, and `OutputCreationError` when the secret keys sum to zero.
+- `scan_outputs` finds the outputs of a transaction that pay to a recipient,
+  from the outpoints, the input public keys, the taproot output keys, the
+  scan key, the spend public key and a table of labels. Each output found
+  comes with the tweak that spends it and the label it was paid to. A
+  transaction without eligible inputs, or whose input keys sum to the point at
+  infinity, gives an empty result; output keys that are not points are
+  skipped, and the scan stops after `K_MAX` outputs. A label tweak that is
+  zero or not below the group order raises `InvalidLabelError`.
 - The exceptions `SilentPaymentsError`, `InvalidTypeError`,
   `InvalidArgumentError`, `InvalidKeyError`, `InvalidLabelError`,
   `InvalidAddressError`, `InvalidInputError`, `NoEligibleInputsError`,

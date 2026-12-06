@@ -34,6 +34,11 @@ enum class Status : std::uint8_t {
     // The input keys sum to zero, or a hash or an output key came out as a
     // value that is not valid. The second has negligible probability.
     OutputCreationFailed,
+    // A label tweak is zero or not below the group order.
+    InvalidLabelTweak,
+    // The labels given to a scan are not in ascending order without
+    // repetition.
+    LabelsNotAscending,
     RandomnessUnavailable,
     Internal,
 };

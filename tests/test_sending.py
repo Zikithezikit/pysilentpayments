@@ -408,7 +408,7 @@ def test_the_compiled_module_checks_again(simple_send: Arguments) -> None:
     for arguments in bad_calls:
         with pytest.raises(sp.InvalidArgumentError, match="wrong length"):
             _native.create_outputs(*arguments)
-    with pytest.raises(TypeError, match="a secret key must be bytes"):
+    with pytest.raises(TypeError, match="secret keys and tweaks must be bytes"):
         _native.create_outputs(smallest, (keys[0].hex(),), (), recipient)  # type: ignore[arg-type]
     outputs = _native.create_outputs(smallest, (), tuple(keys), recipient)
     assert [outputs] == sp.create_outputs(outpoints, [], keys, [(scan_pubkey, spend_pubkey)])

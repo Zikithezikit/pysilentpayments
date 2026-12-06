@@ -5,12 +5,14 @@
 // of pysilentpayments._errors. The Python package validates arguments first;
 // the checks here are a second line.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -22,6 +24,7 @@
 #include "core/inputs.hpp"
 #include "core/labels.hpp"
 #include "core/limits.hpp"
+#include "core/receiver.hpp"
 #include "core/secure.hpp"
 #include "core/sender.hpp"
 #include "core/status.hpp"
@@ -35,6 +38,11 @@ struct Error {
     const char* type;
     const char* message;
 };
+
+// The numbers that the messages below spell out.
+static_assert(sp::MAX_ADDRESS_LENGTH == 1023);
+static_assert(sp::COMPRESSED_PUBKEY_SIZE == 33);
+static_assert(sp::K_MAX == 2323);
 
 // Messages name the rule that was broken, never the value that broke it.
 Error describe(sp::Status status) noexcept {
@@ -80,7 +88,12 @@ Error describe(sp::Status status) noexcept {
         case sp::Status::OutputCreationFailed:
             return {.type = "OutputCreationError",
                     .message = "the input keys sum to zero, or an output key is not valid"};
+        case sp::Status::InvalidLabelTweak:
+            return {.type = "InvalidLabelError",
+                    .message = "label tweak is zero or not below the group order"};
         case sp::Status::Ok:
+        // The Python package sorts the labels before it calls scan_outputs.
+        case sp::Status::LabelsNotAscending:
         case sp::Status::RandomnessUnavailable:
         case sp::Status::Internal:
             break;
@@ -113,11 +126,6 @@ sp::SecretBytes<sp::SECRET_KEY_SIZE> copy_secret_key(const nb::bytes& value) {
     sp::SecretBytes<sp::SECRET_KEY_SIZE> out;
     std::memcpy(out.bytes().data(), value.data(), sp::SECRET_KEY_SIZE);
     return out;
-}
-
-template <std::size_t N>
-nb::bytes to_bytes(const std::array<std::uint8_t, N>& value) {
-    return nb::bytes(value.data(), value.size());
 }
 
 nb::str encode_address(const nb::bytes& scan_pubkey, const nb::bytes& spend_pubkey,
@@ -164,7 +172,8 @@ DecodedTuple decode_address(const nb::bytes& address) {
         throw_status(status);
     }
     return nb::make_tuple(nb::str(decoded.hrp.data(), decoded.hrp.size()), decoded.version,
-                          to_bytes(decoded.scan_pubkey), to_bytes(decoded.spend_pubkey));
+                          nb::bytes(decoded.scan_pubkey.data(), decoded.scan_pubkey.size()),
+                          nb::bytes(decoded.spend_pubkey.data(), decoded.spend_pubkey.size()));
 }
 
 LabelTuple create_label(const nb::bytes& scan_key, std::uint32_t m) {
@@ -179,7 +188,8 @@ LabelTuple create_label(const nb::bytes& scan_key, std::uint32_t m) {
     if (status != sp::Status::Ok) {
         throw_status(status);
     }
-    return nb::make_tuple(to_bytes(label), nb::bytes(tweak.bytes().data(), sp::TWEAK_SIZE));
+    return nb::make_tuple(nb::bytes(label.data(), label.size()),
+                          nb::bytes(tweak.bytes().data(), sp::TWEAK_SIZE));
 }
 
 nb::bytes create_labeled_spend_pubkey(const nb::bytes& spend_pubkey, const nb::bytes& label) {
@@ -194,7 +204,7 @@ nb::bytes create_labeled_spend_pubkey(const nb::bytes& spend_pubkey, const nb::b
     if (status != sp::Status::Ok) {
         throw_status(status);
     }
-    return to_bytes(labeled);
+    return nb::bytes(labeled.data(), labeled.size());
 }
 
 // Appends a copy of `value` to `buffer` and returns the view of the copy.
@@ -245,7 +255,7 @@ std::optional<nb::bytes> extract_input_pubkey(const nb::bytes& script_sig,
     if (!key.found) {
         return std::nullopt;
     }
-    return to_bytes(key.key);
+    return nb::bytes(key.key.data(), key.key.size());
 }
 
 bool spends_future_segwit(const nb::bytes& script_pubkey) {
@@ -274,6 +284,12 @@ private:
     std::vector<std::uint8_t> bytes_;
 };
 
+// A second copy of the secrets would not be wiped.
+static_assert(!std::is_copy_constructible_v<SecretBuffer>);
+static_assert(!std::is_move_constructible_v<SecretBuffer>);
+// create_outputs takes the two keys of a recipient back to back.
+static_assert(sp::RECIPIENT_SIZE == 2 * sp::COMPRESSED_PUBKEY_SIZE);
+
 // Cuts `size` bytes off the front of `rest`.
 std::span<std::uint8_t> take(std::span<std::uint8_t>& rest, std::size_t size) {
     if (rest.size() < size) {
@@ -290,21 +306,21 @@ std::span<std::uint8_t> take_copy(std::span<std::uint8_t>& rest, const nb::bytes
     return copy;
 }
 
-// Copies the secret keys of a tuple, back to back.
-std::span<std::uint8_t> take_secret_keys(std::span<std::uint8_t>& rest, const nb::tuple& keys) {
-    const std::span<std::uint8_t> copies = take(rest, keys.size() * sp::SECRET_KEY_SIZE);
+// Copies the items of a tuple of secret keys or tweaks, back to back.
+std::span<std::uint8_t> take_secrets(std::span<std::uint8_t>& rest, const nb::tuple& items,
+                                     std::size_t item_size) {
+    const std::span<std::uint8_t> copies = take(rest, items.size() * item_size);
     std::size_t offset = 0;
-    for (const nb::handle item : keys) {
+    for (const nb::handle item : items) {
         if (!nb::isinstance<nb::bytes>(item)) {
-            throw nb::type_error("a secret key must be bytes");
+            throw nb::type_error("secret keys and tweaks must be bytes");
         }
-        const auto key = nb::borrow<nb::bytes>(item);
-        if (key.size() != sp::SECRET_KEY_SIZE) {
+        const auto secret = nb::borrow<nb::bytes>(item);
+        if (secret.size() != item_size) {
             throw_status(sp::Status::InvalidLength);
         }
-        std::memcpy(copies.subspan(offset, sp::SECRET_KEY_SIZE).data(), key.data(),
-                    sp::SECRET_KEY_SIZE);
-        offset += sp::SECRET_KEY_SIZE;
+        std::memcpy(copies.subspan(offset, item_size).data(), secret.data(), item_size);
+        offset += item_size;
     }
     return copies;
 }
@@ -337,8 +353,8 @@ nb::bytes create_outputs(const nb::bytes& smallest_outpoint, const BytesTuple& t
     std::span<std::uint8_t> rest = buffer.bytes();
     const sp::SenderInputs inputs{
         .smallest_outpoint = take_copy(rest, smallest_outpoint).first<sp::OUTPOINT_SIZE>(),
-        .taproot_keys = take_secret_keys(rest, taproot_keys),
-        .plain_keys = take_secret_keys(rest, plain_keys),
+        .taproot_keys = take_secrets(rest, taproot_keys, sp::SECRET_KEY_SIZE),
+        .plain_keys = take_secrets(rest, plain_keys, sp::SECRET_KEY_SIZE),
         .recipients = take_copy(rest, recipients),
     };
     const std::span<std::uint8_t> outputs = take(rest, outputs_size);
@@ -353,7 +369,105 @@ nb::bytes create_outputs(const nb::bytes& smallest_outpoint, const BytesTuple& t
     return nb::bytes(outputs.data(), outputs.size());
 }
 
+// SEC 1: the first byte of a compressed point with an even or an odd Y.
+constexpr std::uint8_t EVEN_Y_PREFIX = 0x02;
+constexpr std::uint8_t ODD_Y_PREFIX = 0x03;
+
+// (output, tweak, label): the label is None for an output found without one.
+using FoundList =
+    nb::typed<nb::list, nb::typed<nb::tuple, nb::bytes, nb::bytes, std::optional<nb::bytes>>>;
+
+// The binding reads the three parts of a found output at these offsets.
+static_assert(sp::FOUND_OUTPUT_SIZE == sp::XONLY_PUBKEY_SIZE + sp::TWEAK_SIZE + sp::LABEL_SIZE);
+
+FoundList found_to_list(std::span<const std::uint8_t> found, std::size_t count) {
+    if (found.size() < count * sp::FOUND_OUTPUT_SIZE) {
+        throw_status(sp::Status::Internal);
+    }
+    nb::list result;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto item = found.subspan(i * sp::FOUND_OUTPUT_SIZE, sp::FOUND_OUTPUT_SIZE);
+        const auto output = item.first(sp::XONLY_PUBKEY_SIZE);
+        const auto tweak = item.subspan(sp::XONLY_PUBKEY_SIZE, sp::TWEAK_SIZE);
+        const auto label = item.last(sp::LABEL_SIZE);
+        // A label is a compressed point; the core writes zeros when there is
+        // none.
+        const bool has_label = label.front() == EVEN_Y_PREFIX || label.front() == ODD_Y_PREFIX;
+        if (!has_label &&
+            !std::ranges::all_of(label, [](std::uint8_t byte) { return byte == 0; })) {
+            throw_status(sp::Status::Internal);
+        }
+        nb::object label_or_none = nb::none();
+        if (has_label) {
+            label_or_none = nb::bytes(label.data(), label.size());
+        }
+        result.append(nb::make_tuple(nb::bytes(output.data(), output.size()),
+                                     nb::bytes(tweak.data(), tweak.size()), label_or_none));
+    }
+    return result;
+}
+
+// The lists are items of a fixed size, back to back. `labels` is in ascending
+// order and `label_tweaks` has the tweak of each label at the same position.
+FoundList scan_outputs(const nb::bytes& smallest_outpoint, const nb::bytes& input_pubkeys,
+                       const nb::bytes& outputs, const nb::bytes& scan_key,
+                       const nb::bytes& spend_pubkey, const nb::bytes& labels,
+                       const BytesTuple& label_tweaks) {
+    if (smallest_outpoint.size() != sp::OUTPOINT_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (scan_key.size() != sp::SECRET_KEY_SIZE ||
+        spend_pubkey.size() != sp::COMPRESSED_PUBKEY_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (input_pubkeys.size() % sp::COMPRESSED_PUBKEY_SIZE != 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (outputs.size() % sp::XONLY_PUBKEY_SIZE != 0 || labels.size() % sp::LABEL_SIZE != 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (labels.size() > sp::MAX_LABELS * sp::LABEL_SIZE ||
+        label_tweaks.size() != labels.size() / sp::LABEL_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const std::size_t output_count = outputs.size() / sp::XONLY_PUBKEY_SIZE;
+    // Zero if there are more keys or outputs than a transaction can have.
+    const std::size_t scratch_size =
+        sp::scan_scratch_size(input_pubkeys.size() / sp::COMPRESSED_PUBKEY_SIZE, output_count);
+    if (scratch_size == 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const std::size_t found_size = sp::max_found_outputs(output_count) * sp::FOUND_OUTPUT_SIZE;
+    // The one allocation of this call: the copies of the arguments, the found
+    // outputs and the working memory of the core.
+    SecretBuffer buffer(sp::OUTPOINT_SIZE + input_pubkeys.size() + outputs.size() +
+                        sp::SECRET_KEY_SIZE + sp::COMPRESSED_PUBKEY_SIZE + labels.size() +
+                        (label_tweaks.size() * sp::TWEAK_SIZE) + found_size + scratch_size);
+    std::span<std::uint8_t> rest = buffer.bytes();
+    const sp::ScanInputs inputs{
+        .smallest_outpoint = take_copy(rest, smallest_outpoint).first<sp::OUTPOINT_SIZE>(),
+        .input_pubkeys = take_copy(rest, input_pubkeys),
+        .outputs = take_copy(rest, outputs),
+        .scan_key = take_copy(rest, scan_key).first<sp::SECRET_KEY_SIZE>(),
+        .spend_pubkey = take_copy(rest, spend_pubkey).first<sp::COMPRESSED_PUBKEY_SIZE>(),
+        .labels = take_copy(rest, labels),
+        .label_tweaks = take_secrets(rest, label_tweaks, sp::TWEAK_SIZE),
+    };
+    const std::span<std::uint8_t> found = take(rest, found_size);
+    std::size_t found_count = 0;
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::scan_outputs(inputs, found, found_count, rest);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    return found_to_list(found, found_count);
+}
+
 const char* version() noexcept {
+    static_assert(sizeof(PYSP_VERSION) > 1, "the build sets the version");
     return PYSP_VERSION;
 }
 
@@ -370,6 +484,8 @@ void add_constants(nb::module_& m) {
     m.attr("XONLY_PUBKEY_SIZE") = sp::XONLY_PUBKEY_SIZE;
     m.attr("MAX_INPUTS") = sp::MAX_INPUTS;
     m.attr("MAX_RECIPIENTS") = sp::MAX_RECIPIENTS;
+    m.attr("MAX_TAPROOT_OUTPUTS") = sp::MAX_TAPROOT_OUTPUTS;
+    m.attr("MAX_LABELS") = sp::MAX_LABELS;
 }
 
 }  // namespace
@@ -397,4 +513,7 @@ NB_MODULE(_native, m) {
     m.def("create_outputs", &create_outputs, "smallest_outpoint"_a, "taproot_keys"_a,
           "plain_keys"_a, "recipients"_a,
           "Return the output keys for the recipients, 32 bytes each, back to back.");
+    m.def("scan_outputs", &scan_outputs, "smallest_outpoint"_a, "input_pubkeys"_a, "outputs"_a,
+          "scan_key"_a, "spend_pubkey"_a, "labels"_a, "label_tweaks"_a,
+          "Return (output, tweak, label) for each output that belongs to the recipient.");
 }
