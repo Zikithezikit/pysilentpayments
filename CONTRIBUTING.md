@@ -111,9 +111,10 @@ while you iterate; the gate runs everything.
 
 `fuzz/` holds libFuzzer harnesses for the parsers of the core: address
 decoding, key extraction from a transaction input, the scan of a P2PKH
-scriptSig, and the witness rules of a taproot input. One more covers
-scanning, with a round trip from sender to receiver. Each one checks
-properties of the result, so a wrong answer stops the run as a crash would.
+scriptSig, and the witness rules of a taproot input. Two more cover matching
+a secret key to the script it signs for, and scanning, with a round trip from
+sender to receiver. Each one checks properties of the result, so a wrong
+answer stops the run as a crash would.
 
 ```bash
 CC=clang-21 CXX=clang++-21 scripts/fuzz.sh 60   # seconds per harness
