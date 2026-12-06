@@ -325,6 +325,37 @@ TEST_CASE("create_outputs checks the sizes of its arguments") {
     }
 }
 
+TEST_CASE("create_outputs either fits in a scratch or refuses it, at every size") {
+    // The arrays are carved from the scratch one after another, so the sizes
+    // below the one sender_scratch_size gives run out of room at each of them
+    // in turn. A fresh buffer of each size lets a sanitizer see a write past it.
+    REQUIRE(sp::context_init() == sp::Status::Ok);
+    const Outpoint smallest = test::outpoint(TXID_A);
+    const Bytes taproot_keys = keys({TAPROOT_KEY});
+    const Bytes plain_keys = keys({KEY_WITH_TAPROOT});
+    const Bytes recipients = recipient();
+    const sp::SenderInputs inputs{.smallest_outpoint = smallest,
+                                  .taproot_keys = taproot_keys,
+                                  .plain_keys = plain_keys,
+                                  .recipients = recipients};
+    const std::size_t needed = sp::sender_scratch_size(2, 1);
+    bool fitted = false;
+    for (std::size_t size = 0; size <= needed; ++size) {
+        Bytes scratch(size);
+        OutputKey output{};
+        const sp::Status status = sp::create_outputs(inputs, output, scratch);
+        if (status == sp::Status::Ok) {
+            fitted = true;
+            CHECK(output == test::from_hex<sp::XONLY_PUBKEY_SIZE>(TAPROOT_OUTPUT));
+        } else {
+            // Once a size fits, every larger one does.
+            CHECK(!fitted);
+            CHECK(status == sp::Status::InvalidLength);
+        }
+    }
+    CHECK(fitted);
+}
+
 TEST_CASE("sender_scratch_size is zero above the limits") {
     CHECK(sp::sender_scratch_size(1, 1) > 0);
     CHECK(sp::sender_scratch_size(sp::MAX_INPUTS, sp::MAX_RECIPIENTS) > 0);
