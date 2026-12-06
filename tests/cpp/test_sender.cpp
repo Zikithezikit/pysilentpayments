@@ -17,11 +17,9 @@
 
 namespace {
 
-using Outpoint = std::array<std::uint8_t, sp::OUTPOINT_SIZE>;
 using OutputKey = std::array<std::uint8_t, sp::XONLY_PUBKEY_SIZE>;
-using Bytes = std::vector<std::uint8_t>;
-
-constexpr std::size_t TXID_SIZE = 32;
+using test::Bytes;
+using test::Outpoint;
 
 // Data of the BIP-352 vector file: the inputs, the recipient and the output
 // of "Simple send: two inputs", both inputs P2PKH.
@@ -71,52 +69,19 @@ constexpr std::string_view ZERO_SUM_KEY_2 =
 constexpr std::string_view GROUP_ORDER =
     "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";
 
-// An outpoint with output index 0, from a txid as it is displayed: a
-// transaction stores the txid in the reverse byte order.
-Outpoint outpoint(std::string_view txid) {
-    const auto displayed = test::from_hex<TXID_SIZE>(txid);
-    Outpoint serialized{};
-    std::ranges::reverse_copy(displayed, serialized.begin());
-    return serialized;
-}
-
-template <std::size_t N>
-void append(Bytes& bytes, std::string_view hex) {
-    const auto item = test::from_hex<N>(hex);
-    bytes.insert(bytes.end(), item.begin(), item.end());
-}
-
 Bytes keys(std::initializer_list<std::string_view> hex_keys) {
     Bytes bytes;
     for (const std::string_view key : hex_keys) {
-        append<sp::SECRET_KEY_SIZE>(bytes, key);
+        test::append<sp::SECRET_KEY_SIZE>(bytes, key);
     }
     return bytes;
 }
 
 Bytes recipient(std::string_view scan = SCAN, std::string_view spend = SPEND) {
     Bytes bytes;
-    append<sp::COMPRESSED_PUBKEY_SIZE>(bytes, scan);
-    append<sp::COMPRESSED_PUBKEY_SIZE>(bytes, spend);
+    test::append<sp::COMPRESSED_PUBKEY_SIZE>(bytes, scan);
+    test::append<sp::COMPRESSED_PUBKEY_SIZE>(bytes, spend);
     return bytes;
-}
-
-Bytes repeat(const Bytes& item, std::size_t count) {
-    Bytes bytes;
-    for (std::size_t i = 0; i < count; ++i) {
-        bytes.insert(bytes.end(), item.begin(), item.end());
-    }
-    return bytes;
-}
-
-Bytes concat(const Bytes& left, const Bytes& right) {
-    Bytes bytes = left;
-    bytes.insert(bytes.end(), right.begin(), right.end());
-    return bytes;
-}
-
-bool all_zero(std::span<const std::uint8_t> bytes) {
-    return std::ranges::all_of(bytes, [](std::uint8_t byte) { return byte == 0; });
 }
 
 struct Result {
@@ -137,7 +102,7 @@ struct Result {
 Result send(const Bytes& taproot_keys, const Bytes& plain_keys, const Bytes& recipients) {
     REQUIRE(sp::context_init() == sp::Status::Ok);
     constexpr std::uint8_t MARKER = 0xA5;
-    const Outpoint smallest = outpoint(TXID_A);
+    const Outpoint smallest = test::outpoint(TXID_A);
     const std::size_t input_keys = (taproot_keys.size() + plain_keys.size()) / sp::SECRET_KEY_SIZE;
     const std::size_t recipient_count = recipients.size() / sp::RECIPIENT_SIZE;
     Bytes scratch(sp::sender_scratch_size(input_keys, recipient_count), MARKER);
@@ -148,7 +113,7 @@ Result send(const Bytes& taproot_keys, const Bytes& plain_keys, const Bytes& rec
                                   .plain_keys = plain_keys,
                                   .recipients = recipients};
     result.status = sp::create_outputs(inputs, result.outputs, scratch);
-    result.scratch_is_zero = all_zero(scratch);
+    result.scratch_is_zero = test::all_zero(scratch);
     return result;
 }
 
@@ -168,7 +133,8 @@ TEST_CASE("create_outputs reproduces outputs of the BIP-352 vectors") {
         CHECK(result.scratch_is_zero);
     }
     SUBCASE("three outputs for two scan keys") {
-        const Bytes recipients = concat(recipient(), repeat(recipient(SCAN_2, SPEND_2), 2));
+        const Bytes recipients =
+            test::concat(recipient(), test::repeat(recipient(SCAN_2, SPEND_2), 2));
         const Result result = send({}, keys({KEY_A, KEY_C}), recipients);
         REQUIRE(result.status == sp::Status::Ok);
         std::array<OutputKey, MULTIPLE_OUTPUTS.size()> outputs{};
@@ -188,8 +154,8 @@ TEST_CASE("create_outputs: an output belongs to the recipient at the same positi
     const Bytes first = recipient();
     const Bytes second = recipient(SCAN_2, SPEND_2);
     const Bytes plain_keys = keys({KEY_A, KEY_B});
-    const Result forward = send({}, plain_keys, concat(first, second));
-    const Result backward = send({}, plain_keys, concat(second, first));
+    const Result forward = send({}, plain_keys, test::concat(first, second));
+    const Result backward = send({}, plain_keys, test::concat(second, first));
     REQUIRE(forward.status == sp::Status::Ok);
     REQUIRE(backward.status == sp::Status::Ok);
     CHECK(forward.output(0) == test::from_hex<sp::XONLY_PUBKEY_SIZE>(SIMPLE_OUTPUT));
@@ -202,7 +168,7 @@ TEST_CASE("create_outputs: the smallest outpoint is part of the result") {
     REQUIRE(sp::context_init() == sp::Status::Ok);
     const Bytes plain_keys = keys({KEY_A, KEY_B});
     const Bytes recipients = recipient();
-    Outpoint other = outpoint(TXID_A);
+    Outpoint other = test::outpoint(TXID_A);
     other.back() ^= 0x01;
     const sp::SenderInputs inputs{.smallest_outpoint = other,
                                   .taproot_keys = {},
@@ -217,14 +183,14 @@ TEST_CASE("create_outputs: the smallest outpoint is part of the result") {
 TEST_CASE("create_outputs needs a secret key") {
     const Result result = send({}, {}, recipient());
     CHECK(result.status == sp::Status::NoInputKeys);
-    CHECK(all_zero(result.outputs));
+    CHECK(test::all_zero(result.outputs));
     CHECK(result.scratch_is_zero);
 }
 
 TEST_CASE("create_outputs fails when the keys sum to zero") {
     const Result result = send({}, keys({ZERO_SUM_KEY_1, ZERO_SUM_KEY_2}), recipient());
     CHECK(result.status == sp::Status::OutputCreationFailed);
-    CHECK(all_zero(result.outputs));
+    CHECK(test::all_zero(result.outputs));
     CHECK(result.scratch_is_zero);
 
     // As taproot keys both count with the sign of an even Y, so they add up.
@@ -237,14 +203,14 @@ TEST_CASE("create_outputs refuses secret keys that are out of range") {
     const Bytes largest(sp::SECRET_KEY_SIZE, 0xFF);
     const Bytes good = keys({KEY_A});
     for (const Bytes& bad : {zero, order, largest}) {
-        const Result as_plain = send(keys({TAPROOT_KEY}), concat(good, bad), recipient());
+        const Result as_plain = send(keys({TAPROOT_KEY}), test::concat(good, bad), recipient());
         CHECK(as_plain.status == sp::Status::InvalidSecretKey);
-        CHECK(all_zero(as_plain.outputs));
+        CHECK(test::all_zero(as_plain.outputs));
         CHECK(as_plain.scratch_is_zero);
 
-        const Result as_taproot = send(concat(good, bad), good, recipient());
+        const Result as_taproot = send(test::concat(good, bad), good, recipient());
         CHECK(as_taproot.status == sp::Status::InvalidSecretKey);
-        CHECK(all_zero(as_taproot.outputs));
+        CHECK(test::all_zero(as_taproot.outputs));
         // The keypair of the good key was in the scratch by then.
         CHECK(as_taproot.scratch_is_zero);
     }
@@ -258,9 +224,9 @@ TEST_CASE("create_outputs refuses recipient keys that are not points") {
     bad_spend.at(sp::COMPRESSED_PUBKEY_SIZE) = 0x04;
     const Bytes zeros(sp::RECIPIENT_SIZE, 0x00);
     for (const Bytes& bad : {bad_scan, bad_spend, zeros}) {
-        const Result result = send({}, plain_keys, concat(recipient(), bad));
+        const Result result = send({}, plain_keys, test::concat(recipient(), bad));
         CHECK(result.status == sp::Status::InvalidPublicKey);
-        CHECK(all_zero(result.outputs));
+        CHECK(test::all_zero(result.outputs));
     }
 }
 
@@ -272,25 +238,26 @@ TEST_CASE("create_outputs: a group has at most K_max recipients") {
     const Bytes other_group = recipient(SCAN_2, SPEND_2);
 
     SUBCASE("K_max recipients pass") {
-        const Result result = send({}, plain_keys, repeat(in_group, sp::K_MAX));
+        const Result result = send({}, plain_keys, test::repeat(in_group, sp::K_MAX));
         REQUIRE(result.status == sp::Status::Ok);
         CHECK(result.output(0) == test::from_hex<sp::XONLY_PUBKEY_SIZE>(SIMPLE_OUTPUT));
         CHECK(result.output(sp::K_MAX - 1) != result.output(0));
     }
     SUBCASE("one more fails") {
-        const Result result = send({}, plain_keys, repeat(in_group, sp::K_MAX + 1));
+        const Result result = send({}, plain_keys, test::repeat(in_group, sp::K_MAX + 1));
         CHECK(result.status == sp::Status::RecipientGroupTooLarge);
-        CHECK(all_zero(result.outputs));
+        CHECK(test::all_zero(result.outputs));
         CHECK(result.scratch_is_zero);
     }
     SUBCASE("the group is counted wherever its recipients are") {
         const Bytes scattered =
-            concat(concat(labeled, repeat(in_group, sp::K_MAX - 1)), concat(other_group, in_group));
+            test::concat(test::concat(labeled, test::repeat(in_group, sp::K_MAX - 1)),
+                         test::concat(other_group, in_group));
         CHECK(send({}, plain_keys, scattered).status == sp::Status::RecipientGroupTooLarge);
     }
     SUBCASE("K_max recipients and one of another group pass, in the order given") {
-        const Bytes recipients =
-            concat(concat(in_group, other_group), repeat(in_group, sp::K_MAX - 1));
+        const Bytes recipients = test::concat(test::concat(in_group, other_group),
+                                              test::repeat(in_group, sp::K_MAX - 1));
         const Result result = send({}, plain_keys, recipients);
         REQUIRE(result.status == sp::Status::Ok);
         const Result alone = send({}, plain_keys, other_group);
@@ -302,14 +269,14 @@ TEST_CASE("create_outputs: a group has at most K_max recipients") {
 
 TEST_CASE("create_outputs checks the sizes of its arguments") {
     REQUIRE(sp::context_init() == sp::Status::Ok);
-    const Outpoint smallest = outpoint(TXID_A);
+    const Outpoint smallest = test::outpoint(TXID_A);
     const Bytes plain_keys = keys({KEY_A, KEY_B});
     const Bytes recipients = recipient();
     const Bytes short_key(sp::SECRET_KEY_SIZE - 1, 0x01);
     const Bytes short_recipient(sp::RECIPIENT_SIZE - 1, 0x02);
     const Bytes too_many_keys((sp::MAX_INPUTS + 1) * sp::SECRET_KEY_SIZE, 0x01);
     const Bytes half_the_keys(((sp::MAX_INPUTS / 2) + 1) * sp::SECRET_KEY_SIZE, 0x01);
-    const Bytes too_many_recipients = repeat(recipients, sp::MAX_RECIPIENTS + 1);
+    const Bytes too_many_recipients = test::repeat(recipients, sp::MAX_RECIPIENTS + 1);
     OutputKey output{};
     Bytes many_outputs((sp::MAX_RECIPIENTS + 1) * sp::XONLY_PUBKEY_SIZE);
     Bytes scratch(sp::sender_scratch_size(sp::MAX_INPUTS, sp::MAX_RECIPIENTS));
