@@ -1,0 +1,33 @@
+"""The exceptions this package raises.
+
+Messages name the argument and the rule it broke. They never contain the
+value, which may be a secret key.
+"""
+
+
+class SilentPaymentsError(Exception):
+    """Base class of every error raised by pysilentpayments."""
+
+
+class InvalidTypeError(SilentPaymentsError, TypeError):
+    """An argument has the wrong type."""
+
+
+class InvalidArgumentError(SilentPaymentsError, ValueError):
+    """An argument has the wrong length or is out of range."""
+
+
+class InvalidKeyError(InvalidArgumentError):
+    """A secret key is out of range, or a public key is not a point on the curve."""
+
+
+class InvalidLabelError(InvalidArgumentError):
+    """A label is not a point on the curve, or cannot be used with the given key."""
+
+
+class InvalidAddressError(InvalidArgumentError):
+    """A string is not a silent payment address this version can use."""
+
+
+class InternalError(SilentPaymentsError):
+    """A check that should never fail did. Please report it."""

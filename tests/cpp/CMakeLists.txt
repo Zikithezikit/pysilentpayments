@@ -10,7 +10,10 @@ file(DOWNLOAD
 
 add_executable(core_tests
   main.cpp
+  test_address.cpp
+  test_bech32m.cpp
   test_context.cpp
+  test_labels.cpp
   test_os_random.cpp
   test_secure.cpp
 )
