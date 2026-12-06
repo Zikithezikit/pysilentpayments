@@ -43,6 +43,17 @@ def require_bytes_sequence(name: str, value: object, max_size: int) -> Sequence[
     return value
 
 
+def require_bytes_items(name: str, value: object, length: int, max_items: int) -> Sequence[bytes]:
+    """Return `value` if it is a list or tuple of `bytes` objects of `length` bytes each."""
+    if not isinstance(value, (list, tuple)):
+        raise InvalidTypeError(f"{name} must be a list or tuple, not {type(value).__name__}")
+    if len(value) > max_items:
+        raise InvalidArgumentError(f"{name} must have at most {max_items} items")
+    for index, item in enumerate(value):
+        require_bytes(f"{name}[{index}]", item, length)
+    return value
+
+
 def require_str(name: str, value: object) -> str:
     """Return `value` if it is a `str`."""
     if not isinstance(value, str):

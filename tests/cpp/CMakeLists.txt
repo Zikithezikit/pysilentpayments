@@ -18,6 +18,7 @@ add_executable(core_tests
   test_labels.cpp
   test_os_random.cpp
   test_secure.cpp
+  test_sender.cpp
 )
 target_include_directories(core_tests SYSTEM PRIVATE "${doctest_dir}")
 target_link_libraries(core_tests PRIVATE pysp_core pysp_warnings)

@@ -1,12 +1,17 @@
 // The only file that calls libsecp256k1.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <span>
+#include <type_traits>
 
 #include <secp256k1.h>
+#include <secp256k1_extrakeys.h>
 #include <secp256k1_silentpayments.h>
 
 #include "core/context.hpp"
@@ -15,6 +20,7 @@
 #include "core/limits.hpp"
 #include "core/os_random.hpp"
 #include "core/secure.hpp"
+#include "core/sender.hpp"
 #include "core/status.hpp"
 
 namespace sp {
@@ -26,6 +32,9 @@ static_assert(SECRET_KEY_SIZE == 32);
 static_assert(TWEAK_SIZE == 32);
 static_assert(COMPRESSED_PUBKEY_SIZE == 33);
 static_assert(LABEL_SIZE == 33);
+// outpoint_smallest36 and output32.
+static_assert(OUTPOINT_SIZE == 36);
+static_assert(XONLY_PUBKEY_SIZE == 32);
 
 namespace {
 
@@ -136,6 +145,259 @@ private:
     return Status::Ok;
 }
 
+// The arrays secp256k1_silentpayments_sender_create_outputs takes, and the
+// objects their pointers lead to. All of it lives in the caller's scratch.
+struct SenderArrays {
+    std::span<secp256k1_keypair> keypairs;
+    std::span<const secp256k1_keypair*> keypair_ptrs;
+    std::span<const unsigned char*> seckey_ptrs;
+    std::span<secp256k1_silentpayments_recipient> recipients;
+    std::span<const secp256k1_silentpayments_recipient*> recipient_ptrs;
+    std::span<secp256k1_xonly_pubkey> outputs;
+    std::span<secp256k1_xonly_pubkey*> output_ptrs;
+};
+
+struct SenderCounts {
+    std::size_t taproot_keys = 0;
+    std::size_t plain_keys = 0;
+    std::size_t recipients = 0;
+};
+
+// The bytes one item of each array of SenderArrays takes: per taproot key, per
+// other key and per recipient.
+inline constexpr std::size_t SCRATCH_PER_TAPROOT_KEY =
+    sizeof(secp256k1_keypair) + sizeof(const secp256k1_keypair*);
+inline constexpr std::size_t SCRATCH_PER_PLAIN_KEY = sizeof(const unsigned char*);
+inline constexpr std::size_t SCRATCH_PER_RECIPIENT =
+    sizeof(secp256k1_silentpayments_recipient) + sizeof(const secp256k1_silentpayments_recipient*) +
+    sizeof(secp256k1_xonly_pubkey) + sizeof(secp256k1_xonly_pubkey*);
+// Each of the seven arrays may start with padding.
+inline constexpr std::size_t SENDER_ARRAYS = 7;
+inline constexpr std::size_t SCRATCH_PADDING = SENDER_ARRAYS * alignof(std::max_align_t);
+// The scratch of the largest call fits in a size_t with room to spare.
+static_assert(MAX_INPUTS * (SCRATCH_PER_TAPROOT_KEY + SCRATCH_PER_PLAIN_KEY) < SIZE_MAX / 4);
+static_assert(MAX_RECIPIENTS * SCRATCH_PER_RECIPIENT < SIZE_MAX / 4);
+
+// Takes room for `count` objects of T from the front of `scratch`. The scratch
+// is an array of bytes, and T is a C struct or a pointer, so the objects exist
+// without a constructor call (implicit-lifetime types, C++20 [intro.object]).
+// An empty result for a count above zero means the scratch is too small.
+template <typename T>
+[[nodiscard]] std::span<T> carve(std::span<std::uint8_t>& scratch, std::size_t count) noexcept {
+    static_assert(std::is_trivially_copyable_v<T>);
+    static_assert(std::is_trivially_destructible_v<T>);
+    static_assert(alignof(T) <= alignof(std::max_align_t));
+    void* where = scratch.data();
+    std::size_t space = scratch.size();
+    if (std::align(alignof(T), sizeof(T) * count, where, space) == nullptr) {
+        return {};
+    }
+    scratch = scratch.last(space - (sizeof(T) * count));
+    return {std::launder(static_cast<T*>(where)), count};
+}
+
+[[nodiscard]] Status carve_sender_arrays(SenderArrays& arrays, const SenderCounts& counts,
+                                         std::span<std::uint8_t> scratch) noexcept {
+    arrays.keypairs = carve<secp256k1_keypair>(scratch, counts.taproot_keys);
+    arrays.keypair_ptrs = carve<const secp256k1_keypair*>(scratch, counts.taproot_keys);
+    if (arrays.keypairs.size() != counts.taproot_keys ||
+        arrays.keypair_ptrs.size() != counts.taproot_keys) {
+        return Status::InvalidLength;
+    }
+    arrays.seckey_ptrs = carve<const unsigned char*>(scratch, counts.plain_keys);
+    if (arrays.seckey_ptrs.size() != counts.plain_keys) {
+        return Status::InvalidLength;
+    }
+    arrays.recipients = carve<secp256k1_silentpayments_recipient>(scratch, counts.recipients);
+    arrays.recipient_ptrs =
+        carve<const secp256k1_silentpayments_recipient*>(scratch, counts.recipients);
+    if (arrays.recipients.size() != counts.recipients ||
+        arrays.recipient_ptrs.size() != counts.recipients) {
+        return Status::InvalidLength;
+    }
+    arrays.outputs = carve<secp256k1_xonly_pubkey>(scratch, counts.recipients);
+    arrays.output_ptrs = carve<secp256k1_xonly_pubkey*>(scratch, counts.recipients);
+    if (arrays.outputs.size() != counts.recipients ||
+        arrays.output_ptrs.size() != counts.recipients) {
+        return Status::InvalidLength;
+    }
+    return Status::Ok;
+}
+
+// The sizes of the lists must be whole numbers of items, and the counts
+// within the limits of a transaction.
+[[nodiscard]] Status count_sender_items(const SenderInputs& inputs, std::size_t outputs_size,
+                                        SenderCounts& counts) noexcept {
+    if (inputs.taproot_keys.size() % SECRET_KEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    if (inputs.plain_keys.size() % SECRET_KEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    if (inputs.recipients.size() % RECIPIENT_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    counts.taproot_keys = inputs.taproot_keys.size() / SECRET_KEY_SIZE;
+    counts.plain_keys = inputs.plain_keys.size() / SECRET_KEY_SIZE;
+    counts.recipients = inputs.recipients.size() / RECIPIENT_SIZE;
+    if (counts.taproot_keys > MAX_INPUTS || counts.plain_keys > MAX_INPUTS - counts.taproot_keys) {
+        return Status::InvalidLength;
+    }
+    if (counts.recipients == 0 || counts.recipients > MAX_RECIPIENTS) {
+        return Status::InvalidLength;
+    }
+    if (outputs_size != counts.recipients * XONLY_PUBKEY_SIZE) {
+        return Status::InvalidLength;
+    }
+    // BIP-352, "Creating outputs": without an eligible input there is no
+    // shared secret.
+    if (counts.taproot_keys + counts.plain_keys == 0) {
+        return Status::NoInputKeys;
+    }
+    return Status::Ok;
+}
+
+[[nodiscard]] PublicKeyView scan_pubkey_of(std::span<const std::uint8_t> recipients,
+                                           std::size_t index) noexcept {
+    return recipients.subspan(index * RECIPIENT_SIZE).first<COMPRESSED_PUBKEY_SIZE>();
+}
+
+[[nodiscard]] Status parse_recipients(std::span<const std::uint8_t> encoded,
+                                      SenderArrays& arrays) noexcept {
+    for (std::size_t i = 0; i < arrays.recipients.size(); ++i) {
+        secp256k1_silentpayments_recipient& recipient = arrays.recipients[i];
+        const auto item = encoded.subspan(i * RECIPIENT_SIZE, RECIPIENT_SIZE);
+        if (!parse_pubkey(recipient.scan_pubkey, item.first<COMPRESSED_PUBKEY_SIZE>())) {
+            return Status::InvalidPublicKey;
+        }
+        if (!parse_pubkey(recipient.spend_pubkey, item.last<COMPRESSED_PUBKEY_SIZE>())) {
+            return Status::InvalidPublicKey;
+        }
+        // The library wants the position of each recipient in the array.
+        recipient.index = i;
+        arrays.recipient_ptrs[i] = &recipient;
+        arrays.output_ptrs[i] = &arrays.outputs[i];
+    }
+    return Status::Ok;
+}
+
+// BIP-352, "Creating outputs": fail if a group has more than K_max
+// recipients. The library fails as well, but with the same result as for
+// keys that sum to zero, so the group sizes are counted here first. This
+// orders `recipient_ptrs` by scan key; the caller puts them back.
+[[nodiscard]] Status check_group_sizes(std::span<const std::uint8_t> encoded,
+                                       SenderArrays& arrays) noexcept {
+    const auto by_scan_key = [encoded](const secp256k1_silentpayments_recipient* left,
+                                       const secp256k1_silentpayments_recipient* right) noexcept {
+        return std::ranges::lexicographical_compare(scan_pubkey_of(encoded, left->index),
+                                                    scan_pubkey_of(encoded, right->index));
+    };
+    std::ranges::sort(arrays.recipient_ptrs, by_scan_key);
+    std::size_t group_size = 0;
+    for (std::size_t i = 0; i < arrays.recipient_ptrs.size(); ++i) {
+        const bool same_group =
+            i > 0 &&
+            std::ranges::equal(scan_pubkey_of(encoded, arrays.recipient_ptrs[i - 1]->index),
+                               scan_pubkey_of(encoded, arrays.recipient_ptrs[i]->index));
+        group_size = same_group ? group_size + 1 : 1;
+        if (group_size > K_MAX) {
+            return Status::RecipientGroupTooLarge;
+        }
+    }
+    return Status::Ok;
+}
+
+// Checks every secret key and builds what the library takes: a keypair for a
+// taproot key, so that it can negate a key with an odd Y, and a pointer for
+// each of the others.
+[[nodiscard]] Status load_input_keys(const SenderInputs& inputs, SenderArrays& arrays) noexcept {
+    for (std::size_t i = 0; i < arrays.seckey_ptrs.size(); ++i) {
+        const auto key = inputs.plain_keys.subspan(i * SECRET_KEY_SIZE, SECRET_KEY_SIZE);
+        if (secp256k1_ec_seckey_verify(g_context.ctx, key.data()) != 1) {
+            return Status::InvalidSecretKey;
+        }
+        arrays.seckey_ptrs[i] = key.data();
+    }
+    for (std::size_t i = 0; i < arrays.keypairs.size(); ++i) {
+        const auto key = inputs.taproot_keys.subspan(i * SECRET_KEY_SIZE, SECRET_KEY_SIZE);
+        // Fails for a key that is zero or not below the group order.
+        if (secp256k1_keypair_create(g_context.ctx, &arrays.keypairs[i], key.data()) != 1) {
+            return Status::InvalidSecretKey;
+        }
+        arrays.keypair_ptrs[i] = &arrays.keypairs[i];
+    }
+    return Status::Ok;
+}
+
+[[nodiscard]] Status serialize_outputs(std::span<std::uint8_t> out,
+                                       const SenderArrays& arrays) noexcept {
+    for (std::size_t i = 0; i < arrays.outputs.size(); ++i) {
+        const auto key = out.subspan(i * XONLY_PUBKEY_SIZE, XONLY_PUBKEY_SIZE);
+        if (secp256k1_xonly_pubkey_serialize(g_context.ctx, key.data(), &arrays.outputs[i]) != 1) {
+            return Status::Internal;
+        }
+    }
+    return Status::Ok;
+}
+
+// Public data first: the recipients are parsed and the groups counted before
+// a secret key is read.
+[[nodiscard]] Status prepare_sender(const SenderInputs& inputs, SenderArrays& arrays) noexcept {
+    if (const Status status = parse_recipients(inputs.recipients, arrays); status != Status::Ok) {
+        return status;
+    }
+    // A group cannot be too large when the whole list is not.
+    if (arrays.recipients.size() > K_MAX) {
+        const Status status = check_group_sizes(inputs.recipients, arrays);
+        if (status != Status::Ok) {
+            return status;
+        }
+        // The library checks that recipient i is at position i.
+        for (std::size_t i = 0; i < arrays.recipients.size(); ++i) {
+            arrays.recipient_ptrs[i] = &arrays.recipients[i];
+        }
+    }
+    return load_input_keys(inputs, arrays);
+}
+
+// The part of create_outputs that talks to the library. The caller wipes the
+// scratch, and the outputs when this fails.
+[[nodiscard]] Status make_outputs(const SenderInputs& inputs, std::span<std::uint8_t> outputs,
+                                  std::span<std::uint8_t> scratch) noexcept {
+    SenderCounts counts;
+    if (const Status status = count_sender_items(inputs, outputs.size(), counts);
+        status != Status::Ok) {
+        return status;
+    }
+    SenderArrays arrays;
+    if (const Status status = carve_sender_arrays(arrays, counts, scratch); status != Status::Ok) {
+        return status;
+    }
+    const CallGuard guard;
+    if (const Status status = prepare_sender(inputs, arrays); status != Status::Ok) {
+        return status;
+    }
+    // The library takes a null pointer, not an empty array, for a kind of key
+    // that does not occur.
+    const secp256k1_keypair* const* keypairs =
+        arrays.keypair_ptrs.empty() ? nullptr : arrays.keypair_ptrs.data();
+    const unsigned char* const* seckeys =
+        arrays.seckey_ptrs.empty() ? nullptr : arrays.seckey_ptrs.data();
+    if (secp256k1_silentpayments_sender_create_outputs(
+            g_context.ctx, arrays.output_ptrs.data(), arrays.recipient_ptrs.data(),
+            arrays.recipient_ptrs.size(), inputs.smallest_outpoint.data(), keypairs,
+            arrays.keypair_ptrs.size(), seckeys, arrays.seckey_ptrs.size()) != 1) {
+        return Status::OutputCreationFailed;
+    }
+    if (const Status status = serialize_outputs(outputs, arrays); status != Status::Ok) {
+        return status;
+    }
+    if (!guard.clean()) {
+        return Status::Internal;
+    }
+    return Status::Ok;
+}
+
 }  // namespace
 
 Status check_public_key(PublicKeyView key) noexcept {
@@ -195,6 +457,32 @@ Status create_labeled_spend_pubkey(
     }
     if (!guard.clean()) {
         return Status::Internal;
+    }
+    return Status::Ok;
+}
+
+std::size_t sender_scratch_size(std::size_t input_keys, std::size_t recipients) noexcept {
+    if (input_keys > MAX_INPUTS) {
+        return 0;
+    }
+    if (recipients > MAX_RECIPIENTS) {
+        return 0;
+    }
+    return (input_keys * std::max(SCRATCH_PER_TAPROOT_KEY, SCRATCH_PER_PLAIN_KEY)) +
+           (recipients * SCRATCH_PER_RECIPIENT) + SCRATCH_PADDING;
+}
+
+Status create_outputs(const SenderInputs& inputs, std::span<std::uint8_t> outputs,
+                      std::span<std::uint8_t> scratch) noexcept {
+    if (g_context.ctx == nullptr) {
+        return Status::Internal;
+    }
+    const Status status = make_outputs(inputs, outputs, scratch);
+    // The keypairs in the scratch hold the taproot secret keys.
+    secure_wipe(scratch);
+    if (status != Status::Ok) {
+        secure_wipe(outputs);
+        return status;
     }
     return Status::Ok;
 }

@@ -33,5 +33,21 @@ class InvalidInputError(InvalidArgumentError):
     """The data of a transaction input cannot belong to a valid transaction."""
 
 
+class NoEligibleInputsError(InvalidArgumentError):
+    """A transaction has no input that counts toward the shared secret."""
+
+
+class RecipientLimitError(InvalidArgumentError):
+    """More than `K_MAX` recipients of one transaction share a scan public key."""
+
+
+class OutputCreationError(SilentPaymentsError):
+    """No outputs can be made from these inputs.
+
+    The secret keys of the inputs sum to zero. With independent random keys
+    that does not happen by chance.
+    """
+
+
 class InternalError(SilentPaymentsError):
     """A check that should never fail did. Please report it."""

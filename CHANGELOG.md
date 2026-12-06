@@ -22,7 +22,15 @@ Nothing is released yet.
   and P2PKH, including a P2PKH scriptSig that does not follow the standard
   form. `spends_future_segwit` tells whether an output has a SegWit version
   above 1, which makes a transaction that spends it ineligible.
+- `create_outputs` returns the output keys of a transaction that pays to
+  silent payment addresses, one per recipient and in the order given. It takes
+  the outpoints of all inputs, the secret keys of the eligible inputs (taproot
+  keys apart from the others) and the scan and spend public key of each
+  recipient. It raises `NoEligibleInputsError` without a secret key,
+  `RecipientLimitError` when more than `K_MAX` (2323) recipients share a scan
+  key, and `OutputCreationError` when the secret keys sum to zero.
 - The exceptions `SilentPaymentsError`, `InvalidTypeError`,
   `InvalidArgumentError`, `InvalidKeyError`, `InvalidLabelError`,
-  `InvalidAddressError`, `InvalidInputError` and `InternalError`. Argument
+  `InvalidAddressError`, `InvalidInputError`, `NoEligibleInputsError`,
+  `RecipientLimitError`, `OutputCreationError` and `InternalError`. Argument
   errors are also `TypeError` or `ValueError`.

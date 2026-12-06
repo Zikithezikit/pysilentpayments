@@ -23,6 +23,7 @@
 #include "core/labels.hpp"
 #include "core/limits.hpp"
 #include "core/secure.hpp"
+#include "core/sender.hpp"
 #include "core/status.hpp"
 
 namespace nb = nanobind;
@@ -70,6 +71,15 @@ Error describe(sp::Status status) noexcept {
         case sp::Status::InvalidControlBlock:
             return {.type = "InvalidInputError",
                     .message = "taproot control block has an invalid size"};
+        case sp::Status::NoInputKeys:
+            return {.type = "NoEligibleInputsError",
+                    .message = "no secret key of an eligible input was given"};
+        case sp::Status::RecipientGroupTooLarge:
+            return {.type = "RecipientLimitError",
+                    .message = "more than 2323 recipients share a scan public key"};
+        case sp::Status::OutputCreationFailed:
+            return {.type = "OutputCreationError",
+                    .message = "the input keys sum to zero, or an output key is not valid"};
         case sp::Status::Ok:
         case sp::Status::RandomnessUnavailable:
         case sp::Status::Internal:
@@ -134,6 +144,8 @@ nb::str encode_address(const nb::bytes& scan_pubkey, const nb::bytes& spend_pubk
 
 using DecodedTuple = nb::typed<nb::tuple, nb::str, nb::int_, nb::bytes, nb::bytes>;
 using LabelTuple = nb::typed<nb::tuple, nb::bytes, nb::bytes>;
+// A tuple of any length: tuple[bytes, ...].
+using BytesTuple = nb::typed<nb::tuple, nb::bytes, nb::ellipsis>;
 
 DecodedTuple decode_address(const nb::bytes& address) {
     if (address.size() > sp::MAX_ADDRESS_LENGTH) {
@@ -244,6 +256,103 @@ bool spends_future_segwit(const nb::bytes& script_pubkey) {
     return sp::spends_future_segwit(std::span<const std::uint8_t>(data, script_pubkey.size()));
 }
 
+// Working memory that holds secret keys. It is wiped when the call ends, also
+// when the call ends with an exception.
+class SecretBuffer {
+public:
+    explicit SecretBuffer(std::size_t size) : bytes_(size) {}
+    ~SecretBuffer() { sp::secure_wipe(bytes_); }
+
+    SecretBuffer(const SecretBuffer&) = delete;
+    SecretBuffer& operator=(const SecretBuffer&) = delete;
+    SecretBuffer(SecretBuffer&&) = delete;
+    SecretBuffer& operator=(SecretBuffer&&) = delete;
+
+    [[nodiscard]] std::span<std::uint8_t> bytes() noexcept { return bytes_; }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+};
+
+// Cuts `size` bytes off the front of `rest`.
+std::span<std::uint8_t> take(std::span<std::uint8_t>& rest, std::size_t size) {
+    if (rest.size() < size) {
+        throw_status(sp::Status::Internal);
+    }
+    const std::span<std::uint8_t> front = rest.first(size);
+    rest = rest.subspan(size);
+    return front;
+}
+
+std::span<std::uint8_t> take_copy(std::span<std::uint8_t>& rest, const nb::bytes& value) {
+    const std::span<std::uint8_t> copy = take(rest, value.size());
+    std::memcpy(copy.data(), value.data(), value.size());
+    return copy;
+}
+
+// Copies the secret keys of a tuple, back to back.
+std::span<std::uint8_t> take_secret_keys(std::span<std::uint8_t>& rest, const nb::tuple& keys) {
+    const std::span<std::uint8_t> copies = take(rest, keys.size() * sp::SECRET_KEY_SIZE);
+    std::size_t offset = 0;
+    for (const nb::handle item : keys) {
+        if (!nb::isinstance<nb::bytes>(item)) {
+            throw nb::type_error("a secret key must be bytes");
+        }
+        const auto key = nb::borrow<nb::bytes>(item);
+        if (key.size() != sp::SECRET_KEY_SIZE) {
+            throw_status(sp::Status::InvalidLength);
+        }
+        std::memcpy(copies.subspan(offset, sp::SECRET_KEY_SIZE).data(), key.data(),
+                    sp::SECRET_KEY_SIZE);
+        offset += sp::SECRET_KEY_SIZE;
+    }
+    return copies;
+}
+
+// `recipients` is the scan and spend public key of each recipient, back to
+// back. The result is the output keys in the same form.
+nb::bytes create_outputs(const nb::bytes& smallest_outpoint, const BytesTuple& taproot_keys,
+                         const BytesTuple& plain_keys, const nb::bytes& recipients) {
+    if (smallest_outpoint.size() != sp::OUTPOINT_SIZE) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (recipients.size() % sp::RECIPIENT_SIZE != 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    if (taproot_keys.size() > sp::MAX_INPUTS || plain_keys.size() > sp::MAX_INPUTS) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const std::size_t input_keys = taproot_keys.size() + plain_keys.size();
+    const std::size_t recipient_count = recipients.size() / sp::RECIPIENT_SIZE;
+    // Zero if there are more keys or recipients than a transaction can have.
+    const std::size_t scratch_size = sp::sender_scratch_size(input_keys, recipient_count);
+    if (scratch_size == 0) {
+        throw_status(sp::Status::InvalidLength);
+    }
+    const std::size_t outputs_size = recipient_count * sp::XONLY_PUBKEY_SIZE;
+    // The one allocation of this call: the copies of the arguments, the
+    // outputs and the working memory of the core.
+    SecretBuffer buffer(sp::OUTPOINT_SIZE + (input_keys * sp::SECRET_KEY_SIZE) + recipients.size() +
+                        outputs_size + scratch_size);
+    std::span<std::uint8_t> rest = buffer.bytes();
+    const sp::SenderInputs inputs{
+        .smallest_outpoint = take_copy(rest, smallest_outpoint).first<sp::OUTPOINT_SIZE>(),
+        .taproot_keys = take_secret_keys(rest, taproot_keys),
+        .plain_keys = take_secret_keys(rest, plain_keys),
+        .recipients = take_copy(rest, recipients),
+    };
+    const std::span<std::uint8_t> outputs = take(rest, outputs_size);
+    sp::Status status = sp::Status::Internal;
+    {
+        const nb::gil_scoped_release release;
+        status = sp::create_outputs(inputs, outputs, rest);
+    }
+    if (status != sp::Status::Ok) {
+        throw_status(status);
+    }
+    return nb::bytes(outputs.data(), outputs.size());
+}
+
 const char* version() noexcept {
     return PYSP_VERSION;
 }
@@ -257,6 +366,10 @@ void add_constants(nb::module_& m) {
     m.attr("MAX_ADDRESS_LENGTH") = sp::MAX_ADDRESS_LENGTH;
     m.attr("MAX_SCRIPT_SIZE") = sp::MAX_SCRIPT_SIZE;
     m.attr("MAX_WITNESS_SIZE") = sp::MAX_WITNESS_SIZE;
+    m.attr("OUTPOINT_SIZE") = sp::OUTPOINT_SIZE;
+    m.attr("XONLY_PUBKEY_SIZE") = sp::XONLY_PUBKEY_SIZE;
+    m.attr("MAX_INPUTS") = sp::MAX_INPUTS;
+    m.attr("MAX_RECIPIENTS") = sp::MAX_RECIPIENTS;
 }
 
 }  // namespace
@@ -281,4 +394,7 @@ NB_MODULE(_native, m) {
           "Return the public key an input adds to the shared secret, or None.");
     m.def("spends_future_segwit", &spends_future_segwit, "script_pubkey"_a,
           "True if the script is a witness program with a version above 1.");
+    m.def("create_outputs", &create_outputs, "smallest_outpoint"_a, "taproot_keys"_a,
+          "plain_keys"_a, "recipients"_a,
+          "Return the output keys for the recipients, 32 bytes each, back to back.");
 }

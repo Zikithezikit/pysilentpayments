@@ -14,6 +14,14 @@ MAX_SCRIPT_SIZE: int = 10000
 
 MAX_WITNESS_SIZE: int = 4000000
 
+OUTPOINT_SIZE: int = 36
+
+XONLY_PUBKEY_SIZE: int = 32
+
+MAX_INPUTS: int = 24390
+
+MAX_RECIPIENTS: int = 23255
+
 def version() -> str:
     """Version of the package this module was built from."""
 
@@ -34,3 +42,8 @@ def extract_input_pubkey(script_sig: bytes, script_pubkey: bytes, witness_items:
 
 def spends_future_segwit(script_pubkey: bytes) -> bool:
     """True if the script is a witness program with a version above 1."""
+
+def create_outputs(smallest_outpoint: bytes, taproot_keys: tuple[bytes, ...], plain_keys: tuple[bytes, ...], recipients: bytes) -> bytes:
+    """
+    Return the output keys for the recipients, 32 bytes each, back to back.
+    """
