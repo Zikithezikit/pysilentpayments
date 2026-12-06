@@ -33,6 +33,34 @@ TEST_CASE("check_public_key accepts points and nothing else") {
     CHECK(sp::check_public_key(test::PublicKey{}) == sp::Status::InvalidPublicKey);
 }
 
+// The secret and public keys of the two P2PKH inputs in the first case of the
+// BIP-352 test vectors.
+TEST_CASE("create_public_key matches the BIP-352 vectors") {
+    struct Case {
+        const char* secret_key;
+        const char* public_key;
+    };
+    const std::array<Case, 2> cases = {{
+        {"eadc78165ff1f8ea94ad7cfdc54990738a4c53f6e0507b42154201b8e5dff3b1",
+         "025a1e61f898173040e20616d43e9f496fba90338a39faa1ed98fcbaeee4dd9be5"},
+        {"93f5ed907ad5b2bdbbdcb5d9116ebc0a4e1f92f910d5260237fa45a9408aad16",
+         "03bd85685d03d111699b15d046319febe77f8de5286e9e512703cdee1bf3be3792"},
+    }};
+    for (const Case& entry : cases) {
+        test::PublicKey pubkey{};
+        const auto key = test::from_hex<sp::SECRET_KEY_SIZE>(entry.secret_key);
+        REQUIRE(sp::create_public_key(key, pubkey) == sp::Status::Ok);
+        CHECK(pubkey == test::from_hex<sp::COMPRESSED_PUBKEY_SIZE>(entry.public_key));
+    }
+}
+
+TEST_CASE("create_public_key refuses keys out of range") {
+    test::PublicKey pubkey{};
+    CHECK(sp::create_public_key(test::secret_key(0x00), pubkey) == sp::Status::InvalidSecretKey);
+    // Above the group order.
+    CHECK(sp::create_public_key(test::secret_key(0xff), pubkey) == sp::Status::InvalidSecretKey);
+}
+
 TEST_CASE("create_label is deterministic and depends on m") {
     test::PublicKey first{};
     test::PublicKey again{};

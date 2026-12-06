@@ -23,9 +23,10 @@ constexpr std::size_t SHA256_SIZE = 32;
 constexpr std::uint8_t PADDING_BYTE = 0x80;
 constexpr std::size_t LENGTH_SIZE = 8;
 
-// A public key, and the SHA-256 of one, fit in a single padded block. The
-// code below relies on it: there is no loop over blocks.
+// A public key, a P2WPKH script and a SHA-256 hash fit in a single padded
+// block. The code below relies on it: there is no loop over blocks.
 static_assert(COMPRESSED_PUBKEY_SIZE + 1 + LENGTH_SIZE <= BLOCK_SIZE);
+static_assert(P2WPKH_SCRIPT_SIZE + 1 + LENGTH_SIZE <= BLOCK_SIZE);
 static_assert(SHA256_SIZE + 1 + LENGTH_SIZE <= BLOCK_SIZE);
 static_assert(HASH160_SIZE % WORD_SIZE == 0);
 
@@ -219,15 +220,25 @@ void ripemd160_block(const Block& block, std::span<std::uint8_t, HASH160_SIZE> o
     }
 }
 
-}  // namespace
-
-void hash160(PublicKeyView key, std::span<std::uint8_t, HASH160_SIZE> out) noexcept {
+// RIPEMD-160(SHA-256(message)), for the message sizes checked above.
+void hash160_of(std::span<const std::uint8_t> message,
+                std::span<std::uint8_t, HASH160_SIZE> out) noexcept {
     Block block{};
-    pad(key, true, block);
+    pad(message, true, block);
     std::array<std::uint8_t, SHA256_SIZE> digest{};
     sha256_block(block, digest);
     pad(digest, false, block);
     ripemd160_block(block, out);
+}
+
+}  // namespace
+
+void hash160(PublicKeyView key, std::span<std::uint8_t, HASH160_SIZE> out) noexcept {
+    hash160_of(key, out);
+}
+
+void hash160(P2wpkhScriptView script, std::span<std::uint8_t, HASH160_SIZE> out) noexcept {
+    hash160_of(script, out);
 }
 
 }  // namespace sp

@@ -18,7 +18,7 @@ class InvalidArgumentError(SilentPaymentsError, ValueError):
 
 
 class InvalidKeyError(InvalidArgumentError):
-    """A secret key is out of range, or a public key is not a point on the curve."""
+    """A key is out of range, not a point on the curve, or not that of its input."""
 
 
 class InvalidLabelError(InvalidArgumentError):
