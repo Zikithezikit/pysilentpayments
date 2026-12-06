@@ -1,0 +1,26 @@
+.venv/
+build/
+dist/
+__pycache__/
+*.egg-info/
+*.so
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+coverage.xml
+htmlcov/
+compile_commands.json
+
+# External test vectors and the BIP reference code, fetched by scripts/fetch_vectors.py
+tests/vectors/external/
+
+# Fuzzing corpora and findings
+fuzz/corpus/
+fuzz/artifacts/
+crash-*
+leak-*
+timeout-*
+oom-*
