@@ -107,6 +107,22 @@ The reference implementation is the oracle for differential tests
 and that test carries the `slow` marker. `pytest -m "not slow"` leaves it out
 while you iterate; the gate runs everything.
 
+## Fuzzing
+
+`fuzz/` holds libFuzzer harnesses for the parsers of the core: address
+decoding, key extraction from a transaction input, the scan of a P2PKH
+scriptSig, and the witness rules of a taproot input. Each one checks
+properties of the result, so a wrong answer stops the run as a crash would.
+
+```bash
+CC=clang-21 CXX=clang++-21 scripts/fuzz.sh 60   # seconds per harness
+```
+
+The script builds everything, libsecp256k1 included, with AddressSanitizer and
+UndefinedBehaviorSanitizer, and keeps each corpus in `build/fuzz/corpus/`. It
+needs Clang. A parser you add or change gets a harness, or a new property in
+an existing one.
+
 ## Licensing
 
 pysilentpayments is licensed under MIT OR Apache-2.0, at the user's option.

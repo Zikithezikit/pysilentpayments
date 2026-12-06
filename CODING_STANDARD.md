@@ -14,8 +14,10 @@ The code has three layers:
 - the Python package, `src/pysilentpayments/`.
 
 libsecp256k1 under `extern/` is upstream code, built unmodified, and outside
-this standard. Tests follow the rules where they can; pytest and doctest need
-`assert` and macros, so rules 5 and 8 do not apply to them.
+this standard. Tests and the fuzz harnesses under `fuzz/` follow the rules
+where they can. pytest and doctest need `assert` and macros, and libFuzzer
+calls a C function with a pointer and a length, so rules 5, 8 and 9 do not
+apply to them.
 
 `scripts/check.sh` runs every check named below, and CI runs that script on
 each pull request and once a day.
