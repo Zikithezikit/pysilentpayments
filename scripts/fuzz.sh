@@ -18,7 +18,8 @@ CC="${CC:-clang}" CXX="${CXX:-clang++}" cmake -S . -B "$build" -G Ninja \
     -DPYSP_SANITIZE=fuzzer-no-link,address,undefined
 cmake --build "$build"
 
-for harness in decode_address extract_input_key p2pkh_script_sig scan_outputs taproot_witness; do
+for harness in decode_address extract_input_key match_secret_key p2pkh_script_sig scan_outputs \
+    taproot_witness; do
     mkdir -p "$build/corpus/$harness"
     "$build/fuzz/fuzz_$harness" -max_total_time="$seconds" -max_len=4096 -print_final_stats=1 \
         "$build/corpus/$harness"
