@@ -1,0 +1,6 @@
+# What the test suite imports, pinned exactly. nanobind is here for its stub
+# generator, which tests/test_stub.py runs.
+pytest==9.2.0
+pytest-cov==7.1.0
+hypothesis==6.170.29
+nanobind==3.1.0
