@@ -13,6 +13,8 @@ add_executable(core_tests
   test_address.cpp
   test_bech32m.cpp
   test_context.cpp
+  test_hash160.cpp
+  test_inputs.cpp
   test_labels.cpp
   test_os_random.cpp
   test_secure.cpp

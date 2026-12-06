@@ -5,11 +5,13 @@ from ._errors import (
     InternalError,
     InvalidAddressError,
     InvalidArgumentError,
+    InvalidInputError,
     InvalidKeyError,
     InvalidLabelError,
     InvalidTypeError,
     SilentPaymentsError,
 )
+from ._inputs import extract_input_pubkey, spends_future_segwit
 from ._labels import CHANGE_LABEL_M, create_label, create_labeled_spend_pubkey
 from ._native import K_MAX, MAX_ADDRESS_LENGTH, version
 
@@ -24,6 +26,7 @@ __all__ = [
     "InternalError",
     "InvalidAddressError",
     "InvalidArgumentError",
+    "InvalidInputError",
     "InvalidKeyError",
     "InvalidLabelError",
     "InvalidTypeError",
@@ -33,4 +36,6 @@ __all__ = [
     "create_labeled_spend_pubkey",
     "decode_address",
     "encode_address",
+    "extract_input_pubkey",
+    "spends_future_segwit",
 ]

@@ -29,5 +29,9 @@ class InvalidAddressError(InvalidArgumentError):
     """A string is not a silent payment address this version can use."""
 
 
+class InvalidInputError(InvalidArgumentError):
+    """The data of a transaction input cannot belong to a valid transaction."""
+
+
 class InternalError(SilentPaymentsError):
     """A check that should never fail did. Please report it."""

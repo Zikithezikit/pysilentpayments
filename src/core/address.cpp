@@ -47,9 +47,6 @@ using HeadSymbols = std::array<std::uint8_t, HEAD_SYMBOLS>;
 [[nodiscard]] constexpr bool is_upper(char c) noexcept {
     return c >= 'A' && c <= 'Z';
 }
-[[nodiscard]] constexpr bool is_lower(char c) noexcept {
-    return c >= 'a' && c <= 'z';
-}
 [[nodiscard]] constexpr char to_lower(char c) noexcept {
     return is_upper(c) ? static_cast<char>(c + CASE_BIT) : c;
 }
@@ -68,7 +65,7 @@ using HeadSymbols = std::array<std::uint8_t, HEAD_SYMBOLS>;
         if (c < FIRST_PRINTABLE || c > LAST_PRINTABLE) {
             return Status::AddressMalformed;
         }
-        lower = lower || is_lower(c);
+        lower = lower || (c >= 'a' && c <= 'z');
         upper = upper || is_upper(c);
         if (c == bech32m::SEPARATOR) {
             separator = i;
