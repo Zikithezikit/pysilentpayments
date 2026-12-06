@@ -1,5 +1,6 @@
-# Tests on every platform, libsecp256k1's own tests, the sdist and the wheels.
-# The lint and analyzer gate is in static-analysis.yml.
+# Tests on every platform, libsecp256k1's own tests, coverage of the C++ core,
+# the tests under sanitizers, a short fuzz run, the sdist and the wheels. The
+# lint and analyzer gate is in static-analysis.yml.
 name: CI
 
 on:
@@ -81,6 +82,54 @@ jobs:
       - name: Test
         run: ctest --test-dir build/secp256k1 --build-config Release --output-on-failure --parallel 4
 
+  # Line coverage of the C++ core by the C++ tests, at least 95 percent.
+  coverage:
+    name: C++ coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Install gcovr
+        run: python -m pip install "$(grep '^gcovr==' requirements-dev.txt)"
+      - name: Coverage
+        run: scripts/coverage.sh
+
+  # The Python test suite against a build with AddressSanitizer,
+  # UndefinedBehaviorSanitizer and leak checking.
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Python tests under sanitizers
+        run: scripts/sanitize.sh
+
+  # Each libFuzzer harness for a minute, from an empty corpus. That catches a
+  # harness that no longer builds or a property that fails early; the long
+  # runs before a release are made by hand (CONTRIBUTING.md).
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Fuzz
+        run: scripts/fuzz.sh 60
+
   sdist:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -151,7 +200,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [test, secp256k1, sdist, wheels]
+    needs: [test, secp256k1, coverage, sanitizers, fuzz, sdist, wheels]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

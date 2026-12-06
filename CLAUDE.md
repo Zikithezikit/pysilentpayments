@@ -27,6 +27,8 @@ pytest tests/test_package.py::test_k_max_is_the_bip_352_group_limit
 
 python tools/check_power_of_ten.py                  # the CODING_STANDARD.md checks
 CC=clang-21 CXX=clang++-21 scripts/fuzz.sh 30       # build the libFuzzer harnesses, run each for 30 s
+scripts/sanitize.sh                                 # the Python tests under ASan, UBSan and leak checking (CI)
+scripts/coverage.sh                                 # line coverage of the C++ core, at least 95% (CI; needs gcovr)
 python -m nanobind.stubgen -q -m pysilentpayments._native -o src/pysilentpayments/_native.pyi
 
 cmake -S . -B build/secp256k1 -DCMAKE_BUILD_TYPE=Release -DPYSP_SECP256K1_TESTS=ON
@@ -47,7 +49,7 @@ libsecp256k1 is not a submodule: this repository uses SHA-256 object names and g
 
 Vectors and oracle: `tests/vectors/manifest.json` pins the bitcoin/bips commit and a SHA-256 for the vector file, `reference.py`, its helper modules and the vendored `secp256k1lab`. `tests/bip352.py` checks the hashes and gives tests `load_vectors()` and `load_reference()`; a missing or changed file is an error, never a skip. `tests/test_reference.py` runs the unmodified reference on each of the 31 vector cases in a subprocess. The reference is pure Python (about 3 ms per point multiplication on the development machine), so keep Hypothesis example counts low in differential tests.
 
-Fuzzing: `fuzz/` has one libFuzzer harness per parser (`decode_address`, `extract_input_key`, `p2pkh_script_sig`, `taproot_witness`), one for `match_secret_key` (scripts built from the key must match with the right kind and stop matching when a byte changes; raw scripts) and one for scanning (`scan_outputs`: a sender-to-receiver round trip, and raw arguments), each with properties it checks, not only "does not crash". They build only with Clang and `PYSP_BUILD_FUZZERS=ON`; the gate does not run them. `fuzz/` is not in the sdist.
+Fuzzing: `fuzz/` has one libFuzzer harness per parser (`decode_address`, `extract_input_key`, `p2pkh_script_sig`, `taproot_witness`), one for `match_secret_key` (scripts built from the key must match with the right kind and stop matching when a byte changes; raw scripts) and one for scanning (`scan_outputs`: a sender-to-receiver round trip, and raw arguments), each with properties it checks, not only "does not crash". They build only with Clang and `PYSP_BUILD_FUZZERS=ON`; the gate does not run them, CI runs each for 60 s, and a release needs 30 minutes each. `fuzz/` is not in the sdist.
 
 CMake options: `PYSP_WERROR`, `PYSP_BUILD_TESTS`, `PYSP_SECP256K1_TESTS`, `PYSP_SANITIZE`, `PYSP_COVERAGE`, `PYSP_BUILD_FUZZERS`. The binding is built only under scikit-build-core (`SKBUILD`).
 
