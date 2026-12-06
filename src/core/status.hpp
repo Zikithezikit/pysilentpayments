@@ -39,6 +39,9 @@ enum class Status : std::uint8_t {
     // The labels given to a scan are not in ascending order without
     // repetition.
     LabelsNotAscending,
+    // k is K_max or more. A recipient does not look further (BIP-352,
+    // "Scanning").
+    KTooLarge,
     RandomnessUnavailable,
     Internal,
 };

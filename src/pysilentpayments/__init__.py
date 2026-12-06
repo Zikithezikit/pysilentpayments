@@ -16,6 +16,7 @@ from ._errors import (
 )
 from ._inputs import extract_input_pubkey, spends_future_segwit
 from ._labels import CHANGE_LABEL_M, create_label, create_labeled_spend_pubkey
+from ._light_client import create_candidate_outputs, create_tweak_data
 from ._native import K_MAX, MAX_ADDRESS_LENGTH, version
 from ._receiving import scan_outputs
 from ._sending import create_outputs
@@ -40,9 +41,11 @@ __all__ = [
     "RecipientLimitError",
     "SilentPaymentsError",
     "__version__",
+    "create_candidate_outputs",
     "create_label",
     "create_labeled_spend_pubkey",
     "create_outputs",
+    "create_tweak_data",
     "decode_address",
     "encode_address",
     "extract_input_pubkey",

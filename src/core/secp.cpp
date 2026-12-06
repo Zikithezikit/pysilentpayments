@@ -9,15 +9,18 @@
 #include <new>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <type_traits>
 
 #include <secp256k1.h>
+#include <secp256k1_ecdh.h>
 #include <secp256k1_extrakeys.h>
 #include <secp256k1_silentpayments.h>
 
 #include "core/context.hpp"
 #include "core/keys.hpp"
 #include "core/labels.hpp"
+#include "core/light_client.hpp"
 #include "core/limits.hpp"
 #include "core/os_random.hpp"
 #include "core/receiver.hpp"
@@ -675,6 +678,202 @@ const unsigned char* lookup_label(const unsigned char* label33, const void* cont
     return Status::Ok;
 }
 
+// BIP-352 hashes with BIP-340 tagged hashes under these tags: input_hash and
+// t_k ("Creating outputs" and "Scanning").
+constexpr std::string_view INPUTS_TAG = "BIP0352/Inputs";
+constexpr std::string_view SHARED_SECRET_TAG = "BIP0352/SharedSecret";
+// ser_32(k): four bytes, most significant first.
+constexpr std::size_t K_SIZE = 4;
+constexpr std::size_t BITS_PER_BYTE = 8;
+// SEC 1: the first byte of a compressed point with an even Y; odd adds one.
+constexpr unsigned char EVEN_Y_PREFIX = 0x02;
+
+template <std::size_t N>
+consteval std::array<unsigned char, N> tag_bytes(std::string_view tag) {
+    std::array<unsigned char, N> bytes{};
+    for (std::size_t i = 0; i < N; ++i) {
+        bytes.at(i) = static_cast<unsigned char>(tag.at(i));
+    }
+    return bytes;
+}
+
+constexpr auto INPUTS_TAG_BYTES = tag_bytes<INPUTS_TAG.size()>(INPUTS_TAG);
+constexpr auto SHARED_SECRET_TAG_BYTES = tag_bytes<SHARED_SECRET_TAG.size()>(SHARED_SECRET_TAG);
+
+inline constexpr std::size_t TWEAK_DATA_ARRAYS = 2;
+inline constexpr std::size_t TWEAK_DATA_SCRATCH_PADDING =
+    TWEAK_DATA_ARRAYS * alignof(std::max_align_t);
+
+// Parses the input public keys into the scratch and adds them up: A in
+// BIP-352, "Scanning". `found` stays false if there are none or the sum is
+// the point at infinity.
+[[nodiscard]] Status sum_input_pubkeys(std::span<const std::uint8_t> input_pubkeys,
+                                       secp256k1_pubkey& sum, bool& found,
+                                       std::span<std::uint8_t> scratch) noexcept {
+    if (input_pubkeys.size() % COMPRESSED_PUBKEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    const std::size_t count = input_pubkeys.size() / COMPRESSED_PUBKEY_SIZE;
+    if (count > MAX_INPUTS) {
+        return Status::InvalidLength;
+    }
+    const std::span<secp256k1_pubkey> keys = carve<secp256k1_pubkey>(scratch, count);
+    const std::span<const secp256k1_pubkey*> pointers =
+        carve<const secp256k1_pubkey*>(scratch, count);
+    if (keys.size() != count || pointers.size() != count) {
+        return Status::InvalidLength;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto key =
+            input_pubkeys.subspan(i * COMPRESSED_PUBKEY_SIZE).first<COMPRESSED_PUBKEY_SIZE>();
+        if (!parse_pubkey(keys[i], key)) {
+            return Status::InvalidPublicKey;
+        }
+        pointers[i] = &keys[i];
+    }
+    found = count > 0 &&
+            secp256k1_ec_pubkey_combine(g_context.ctx, &sum, pointers.data(), pointers.size()) == 1;
+    return Status::Ok;
+}
+
+// The part of create_tweak_data that talks to the library.
+[[nodiscard]] Status make_tweak_data(std::span<const std::uint8_t, OUTPOINT_SIZE> smallest_outpoint,
+                                     std::span<const std::uint8_t> input_pubkeys,
+                                     std::span<std::uint8_t, TWEAK_DATA_SIZE> tweak_data,
+                                     bool& found, std::span<std::uint8_t> scratch) noexcept {
+    const CallGuard guard;
+    secp256k1_pubkey point{};
+    bool has_sum = false;
+    if (const Status status = sum_input_pubkeys(input_pubkeys, point, has_sum, scratch);
+        status != Status::Ok || !has_sum) {
+        return status;
+    }
+    // BIP-352, "Scanning": input_hash = hash_BIP0352/Inputs(outpoint_L || A).
+    std::array<std::uint8_t, OUTPOINT_SIZE + COMPRESSED_PUBKEY_SIZE> message{};
+    std::ranges::copy(smallest_outpoint, message.begin());
+    if (const Status status =
+            serialize_pubkey(std::span(message).last<COMPRESSED_PUBKEY_SIZE>(), point);
+        status != Status::Ok) {
+        return status;
+    }
+    std::array<std::uint8_t, TWEAK_SIZE> input_hash{};
+    if (secp256k1_tagged_sha256(g_context.ctx, input_hash.data(), INPUTS_TAG_BYTES.data(),
+                                INPUTS_TAG_BYTES.size(), message.data(), message.size()) != 1) {
+        return Status::Internal;
+    }
+    // BIP-352, "Tweak Data": input_hash * A. This fails only if input_hash is
+    // not a valid scalar, which prevouts_summary_create treats the same as a
+    // sum at infinity: the transaction is not a silent payment.
+    if (secp256k1_ec_pubkey_tweak_mul(g_context.ctx, &point, input_hash.data()) != 1) {
+        return Status::Ok;
+    }
+    if (const Status status = serialize_pubkey(tweak_data, point); status != Status::Ok) {
+        return status;
+    }
+    if (!guard.clean()) {
+        return Status::Internal;
+    }
+    found = true;
+    return Status::Ok;
+}
+
+// secp256k1_ecdh_hash_function that returns the shared point itself,
+// compressed: ser_P(ecdh_shared_secret) of BIP-352. It sees a secret, so the
+// prefix is computed without a branch.
+int copy_compressed_point(unsigned char* output, const unsigned char* x32, const unsigned char* y32,
+                          void* /*data*/) noexcept {
+    if (output == nullptr || x32 == nullptr || y32 == nullptr) {
+        return 0;
+    }
+    const std::span<unsigned char, COMPRESSED_PUBKEY_SIZE> out(output, COMPRESSED_PUBKEY_SIZE);
+    const std::span<const unsigned char, XONLY_PUBKEY_SIZE> x(x32, XONLY_PUBKEY_SIZE);
+    const std::span<const unsigned char, XONLY_PUBKEY_SIZE> y(y32, XONLY_PUBKEY_SIZE);
+    out.front() = static_cast<unsigned char>(EVEN_Y_PREFIX | (y.back() & 1U));
+    std::ranges::copy(x, out.subspan(1).begin());
+    return 1;
+}
+
+// BIP-352, "Scanning": t_k = hash_BIP0352/SharedSecret(
+// ser_P(ecdh_shared_secret) || ser_32(k)), with ecdh_shared_secret =
+// b_scan * (input_hash * A).
+[[nodiscard]] Status make_t_k(SecretKeyView scan_key, const secp256k1_pubkey& tweak_point,
+                              std::uint32_t k, std::span<std::uint8_t, TWEAK_SIZE> t_k) noexcept {
+    SecretBytes<COMPRESSED_PUBKEY_SIZE + K_SIZE> message;
+    const std::span<std::uint8_t, COMPRESSED_PUBKEY_SIZE + K_SIZE> bytes = message.bytes();
+    if (secp256k1_ecdh(g_context.ctx, bytes.data(), &tweak_point, scan_key.data(),
+                       copy_compressed_point, nullptr) != 1) {
+        return Status::Internal;
+    }
+    for (std::size_t i = 0; i < K_SIZE; ++i) {
+        const std::size_t shift = (K_SIZE - 1 - i) * BITS_PER_BYTE;
+        bytes[COMPRESSED_PUBKEY_SIZE + i] = static_cast<std::uint8_t>(k >> shift);
+    }
+    if (secp256k1_tagged_sha256(g_context.ctx, t_k.data(), SHARED_SECRET_TAG_BYTES.data(),
+                                SHARED_SECRET_TAG_BYTES.size(), bytes.data(), bytes.size()) != 1) {
+        return Status::Internal;
+    }
+    // Not a valid scalar only with negligible probability.
+    if (secp256k1_ec_seckey_verify(g_context.ctx, t_k.data()) != 1) {
+        return Status::Internal;
+    }
+    return Status::Ok;
+}
+
+// The part of create_candidate_outputs that talks to the library. Public
+// data is checked first, then the scan key.
+[[nodiscard]] Status make_candidates(SecretKeyView scan_key, TweakDataView tweak_data,
+                                     std::span<const std::uint8_t> spend_pubkeys, std::uint32_t k,
+                                     std::span<std::uint8_t, TWEAK_SIZE> t_k,
+                                     std::span<std::uint8_t> candidates) noexcept {
+    if (spend_pubkeys.size() % COMPRESSED_PUBKEY_SIZE != 0) {
+        return Status::InvalidLength;
+    }
+    const std::size_t count = spend_pubkeys.size() / COMPRESSED_PUBKEY_SIZE;
+    if (count > MAX_SPEND_PUBKEYS || candidates.size() != count * XONLY_PUBKEY_SIZE) {
+        return Status::InvalidLength;
+    }
+    if (k >= K_MAX) {
+        return Status::KTooLarge;
+    }
+    const CallGuard guard;
+    secp256k1_pubkey tweak_point{};
+    if (!parse_pubkey(tweak_point, tweak_data)) {
+        return Status::InvalidPublicKey;
+    }
+    secp256k1_pubkey candidate{};
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto key =
+            spend_pubkeys.subspan(i * COMPRESSED_PUBKEY_SIZE).first<COMPRESSED_PUBKEY_SIZE>();
+        if (!parse_pubkey(candidate, key)) {
+            return Status::InvalidPublicKey;
+        }
+    }
+    if (secp256k1_ec_seckey_verify(g_context.ctx, scan_key.data()) != 1) {
+        return Status::InvalidSecretKey;
+    }
+    if (const Status status = make_t_k(scan_key, tweak_point, k, t_k); status != Status::Ok) {
+        return status;
+    }
+    // P_k = B + t_k * G, for B_spend and for each B_m. The addition fails only
+    // if B = -t_k * G, which has negligible probability.
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto key =
+            spend_pubkeys.subspan(i * COMPRESSED_PUBKEY_SIZE).first<COMPRESSED_PUBKEY_SIZE>();
+        secp256k1_xonly_pubkey output{};
+        if (!parse_pubkey(candidate, key) ||
+            secp256k1_ec_pubkey_tweak_add(g_context.ctx, &candidate, t_k.data()) != 1 ||
+            secp256k1_xonly_pubkey_from_pubkey(g_context.ctx, &output, nullptr, &candidate) != 1 ||
+            secp256k1_xonly_pubkey_serialize(
+                g_context.ctx, candidates.subspan(i * XONLY_PUBKEY_SIZE).data(), &output) != 1) {
+            return Status::Internal;
+        }
+    }
+    if (!guard.clean()) {
+        return Status::Internal;
+    }
+    return Status::Ok;
+}
+
 }  // namespace
 
 Status check_public_key(PublicKeyView key) noexcept {
@@ -787,6 +986,48 @@ Status scan_outputs(const ScanInputs& inputs, std::span<std::uint8_t> found,
     if (status != Status::Ok) {
         secure_wipe(found);
         found_count = 0;
+        return status;
+    }
+    return Status::Ok;
+}
+
+std::size_t tweak_data_scratch_size(std::size_t input_pubkeys) noexcept {
+    if (input_pubkeys > MAX_INPUTS) {
+        return 0;
+    }
+    return (input_pubkeys * SCRATCH_PER_INPUT_PUBKEY) + TWEAK_DATA_SCRATCH_PADDING;
+}
+
+Status create_tweak_data(std::span<const std::uint8_t, OUTPOINT_SIZE> smallest_outpoint,
+                         std::span<const std::uint8_t> input_pubkeys,
+                         std::span<std::uint8_t, TWEAK_DATA_SIZE> tweak_data, bool& found,
+                         std::span<std::uint8_t> scratch) noexcept {
+    found = false;
+    if (g_context.ctx == nullptr) {
+        return Status::Internal;
+    }
+    const Status status =
+        make_tweak_data(smallest_outpoint, input_pubkeys, tweak_data, found, scratch);
+    secure_wipe(scratch);
+    if (status != Status::Ok || !found) {
+        found = false;
+        std::ranges::fill(tweak_data, std::uint8_t{0});
+        return status;
+    }
+    return Status::Ok;
+}
+
+Status create_candidate_outputs(SecretKeyView scan_key, TweakDataView tweak_data,
+                                std::span<const std::uint8_t> spend_pubkeys, std::uint32_t k,
+                                std::span<std::uint8_t, TWEAK_SIZE> t_k,
+                                std::span<std::uint8_t> candidates) noexcept {
+    if (g_context.ctx == nullptr) {
+        return Status::Internal;
+    }
+    const Status status = make_candidates(scan_key, tweak_data, spend_pubkeys, k, t_k, candidates);
+    if (status != Status::Ok) {
+        secure_wipe(t_k);
+        secure_wipe(candidates);
         return status;
     }
     return Status::Ok;

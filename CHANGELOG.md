@@ -37,6 +37,13 @@ Nothing is released yet.
   infinity, gives an empty result; output keys that are not points are
   skipped, and the scan stops after `K_MAX` outputs. A label tweak that is
   zero or not below the group order raises `InvalidLabelError`.
+- `create_tweak_data` and `create_candidate_outputs` for light clients
+  (BIP-352, "Appendix A: Light Client Support"). `create_tweak_data` gives the
+  33 bytes `input_hash * A` that an index server serves per transaction, or
+  `None` for a transaction that is not a silent payment.
+  `create_candidate_outputs` gives `t_k` and, for each spend public key, the
+  output key that would pay it at that `k`; the scan key is multiplied in
+  constant time.
 - The exceptions `SilentPaymentsError`, `InvalidTypeError`,
   `InvalidArgumentError`, `InvalidKeyError`, `InvalidLabelError`,
   `InvalidAddressError`, `InvalidInputError`, `NoEligibleInputsError`,
