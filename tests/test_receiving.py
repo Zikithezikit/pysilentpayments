@@ -30,32 +30,6 @@ K_MAX_CASE = (
 Found = tuple[bytes, bytes, bytes | None]
 
 
-def receiving_cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-    return [
-        (case["comment"], receiving["given"], receiving["expected"])
-        for case in bip352.load_vectors()
-        for receiving in case["receiving"]
-    ]
-
-
-def transaction(data: dict[str, Any]) -> tuple[list[bytes], list[bytes], list[bytes]]:
-    """Return the outpoints, input public keys and outputs of a receiving vector."""
-    reference = bip352.load_reference()
-    outpoints: list[bytes] = []
-    input_pubkeys: list[bytes] = []
-    for vin in data["vin"]:
-        outpoints.append(bip352.outpoint(vin["txid"], vin["vout"]))
-        witness = reference.CTxInWitness().deserialize(reference.from_hex(vin["txinwitness"]))
-        pubkey = sp.extract_input_pubkey(
-            bytes.fromhex(vin["scriptSig"]),
-            witness.scriptWitness.stack,
-            bytes.fromhex(vin["prevout"]["scriptPubKey"]["hex"]),
-        )
-        if pubkey is not None:
-            input_pubkeys.append(pubkey)
-    return outpoints, input_pubkeys, [bytes.fromhex(output) for output in data["outputs"]]
-
-
 def taproot_pubkey(secret: int) -> bytes:
     """Return the key extract_input_pubkey gives for a taproot output with this secret key."""
     return bytes([EVEN_Y_PREFIX]) + bip352.public_key(secret)[1:]
@@ -103,9 +77,9 @@ def reference_scan(
 @pytest.fixture(scope="module")
 def simple() -> dict[str, Any]:
     """Return the arguments of scan_outputs for the first vector, and its spend key."""
-    comment, data, _ = receiving_cases()[0]
+    comment, data, _ = bip352.receiving_cases()[0]
     assert comment == "Simple send: two inputs"
-    outpoints, input_pubkeys, outputs = transaction(data)
+    outpoints, input_pubkeys, outputs = bip352.transaction(data)
     spend_key = bytes.fromhex(data["key_material"]["spend_priv_key"])
     return {
         "outpoints": outpoints,
@@ -121,11 +95,11 @@ def test_every_receiving_vector() -> None:
     # The message and the auxiliary data the vectors were signed with.
     message = reference.hash_sha256(b"message")
     auxiliary = reference.hash_sha256(b"random auxiliary data")
-    cases = receiving_cases()
+    cases = bip352.receiving_cases()
     assert len(cases) == 32
     counted_only = 0
     for comment, data, expected in cases:
-        outpoints, input_pubkeys, outputs = transaction(data)
+        outpoints, input_pubkeys, outputs = bip352.transaction(data)
         scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
         spend_key = bytes.fromhex(data["key_material"]["spend_priv_key"])
         labels = dict(sp.create_label(scan_key, m) for m in data["labels"])
@@ -157,8 +131,8 @@ def test_every_receiving_vector() -> None:
 
 
 def test_scanning_stops_at_k_max() -> None:
-    (data,) = [data for comment, data, _ in receiving_cases() if comment == K_MAX_CASE]
-    outpoints, input_pubkeys, outputs = transaction(data)
+    (data,) = [data for comment, data, _ in bip352.receiving_cases() if comment == K_MAX_CASE]
+    outpoints, input_pubkeys, outputs = bip352.transaction(data)
     assert len(set(outputs)) == sp.K_MAX + 1
     scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
     spend_key = int.from_bytes(bytes.fromhex(data["key_material"]["spend_priv_key"]), "big")
@@ -181,10 +155,10 @@ def test_scanning_stops_at_k_max() -> None:
 
 def test_a_found_output_names_its_label() -> None:
     labeled = 0
-    for _, data, expected in receiving_cases():
+    for _, data, expected in bip352.receiving_cases():
         if "outputs" not in expected:
             continue
-        outpoints, input_pubkeys, outputs = transaction(data)
+        outpoints, input_pubkeys, outputs = bip352.transaction(data)
         scan_key = bytes.fromhex(data["key_material"]["scan_priv_key"])
         spend_key = bytes.fromhex(data["key_material"]["spend_priv_key"])
         spend_pubkey = bip352.public_key(int.from_bytes(spend_key, "big"))
