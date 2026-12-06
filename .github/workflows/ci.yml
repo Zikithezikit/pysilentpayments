@@ -52,6 +52,8 @@ jobs:
           -Ccmake.define.PYSP_BUILD_TESTS=ON
       - name: C++ tests
         run: ctest --test-dir build/ci --build-config Release --output-on-failure
+      - name: Fetch the BIP-352 vectors and reference
+        run: python scripts/fetch_vectors.py
       - name: Python tests
         run: python -m pytest
 

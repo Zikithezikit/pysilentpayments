@@ -1,0 +1,20 @@
+{
+  "bip352": {
+    "repository": "bitcoin/bips",
+    "commit": "e8603368af23ae185eb81500923fa23421d650c8",
+    "directory": "bip-0352",
+    "files": {
+      "send_and_receive_test_vectors.json": "a5ffb35c55829c0bf03a767148781d3e8dbac0a97857b413e9eba036474365a3",
+      "reference.py": "69ec0e063bf7a121e7562d50b8489ac1ace14aad31dbbefd053824049d134d55",
+      "bech32m.py": "b38e16a9a2f3960945773ccad020d15cd27dd1871c5a9dd26147a8fa9b14df5b",
+      "bitcoin_utils.py": "80dd73fd9aafea15a37879124bafe4a59aa78f76de2d7d778ed0a62f2c49e7b5",
+      "ripemd160.py": "99da6dafa9804d3ca5490a736354027b10ec3d517206caad6ea28c0e097f6b9a",
+      "secp256k1lab/src/secp256k1lab/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "secp256k1lab/src/secp256k1lab/bip340.py": "428ee8110175b32b67d22a88efe07a44cede2419d0f547949164f2a8f9d76b96",
+      "secp256k1lab/src/secp256k1lab/ecdh.py": "8ee93a3442bce4c438bd6373565071a09fd7c1075e998b7e90b51ae17a8df0e1",
+      "secp256k1lab/src/secp256k1lab/keys.py": "25a7c9d4d70dec7acea57245a529ef5f8454616d075a31fe27964d3e237c2860",
+      "secp256k1lab/src/secp256k1lab/secp256k1.py": "3a3316ea6717f8dd6d89eb65e80a09265551955d5c9eb872fae3e12504cc63b0",
+      "secp256k1lab/src/secp256k1lab/util.py": "3aeccf814f0bd67cdfb0791a6bf054b367c580942acd44942fdf505e5a1af707"
+    }
+  }
+}
