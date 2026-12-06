@@ -48,6 +48,11 @@ inline constexpr std::size_t MAX_TAPROOT_OUTPUTS =
     MAX_BLOCK_WEIGHT / (WITNESS_SCALE_FACTOR * P2TR_OUTPUT_SIZE);
 // Every recipient gets a taproot output.
 inline constexpr std::size_t MAX_RECIPIENTS = MAX_TAPROOT_OUTPUTS;
+// The smallest output: eight bytes of amount and the length byte of an empty
+// script. No transaction that fits in a block has more outputs than this.
+inline constexpr std::size_t MIN_OUTPUT_SIZE = 8 + 1;
+inline constexpr std::size_t MAX_OUTPUTS =
+    MAX_BLOCK_WEIGHT / (WITNESS_SCALE_FACTOR * MIN_OUTPUT_SIZE);
 
 // The most labels one scan takes. BIP-352 sets no limit, since a label number
 // has 32 bits; this one bounds the memory of a call. A wallet that follows the

@@ -8,7 +8,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import pysilentpayments as sp
-from pysilentpayments import _native, raw
+from pysilentpayments import _native, _receiver, raw
 
 OUTPOINT_SIZE = 36
 XONLY_PUBKEY_SIZE = 32
@@ -462,3 +462,118 @@ def test_the_compiled_module_checks_again(simple: dict[str, Any]) -> None:
     for unordered in (second + first, first + first):
         with pytest.raises(sp.InternalError, match="internal error"):
             _native.scan_outputs(*good[:5], unordered, tweaks)
+
+
+def test_every_receiving_vector_through_the_typed_api() -> None:
+    for comment, data, expected in bip352.receiving_cases():
+        receiver = bip352.typed_receiver(data)
+        addresses = [receiver.address()] + [receiver.address(m) for m in data["labels"]]
+        assert [str(address) for address in addresses] == expected["addresses"], comment
+        found = receiver.scan(bip352.typed_transaction(data))
+        # The same outputs, tweaks and labels as the bytes-level scan.
+        scan_key = bytes(receiver.scan_key)
+        tweaks = dict(raw.create_label(scan_key, m) for m in data["labels"])
+        numbers = {raw.create_label(scan_key, m)[0]: m for m in data["labels"]}
+        outpoints, input_pubkeys, outputs = bip352.transaction(data)
+        keys = (scan_key, receiver.spend_pubkey)
+        expected_found = [
+            (output, tweak, None if label is None else numbers[label])
+            for output, tweak, label in raw.scan_outputs(
+                outpoints, input_pubkeys, outputs, *keys, labels=tweaks
+            )
+        ]
+        assert [(entry.output, bytes(entry.tweak), entry.label) for entry in found] == (
+            expected_found
+        ), comment
+        if "outputs" not in expected:
+            assert len(found) == expected["n_outputs"], comment
+            continue
+        assert {(entry.output.hex(), bytes(entry.tweak).hex()) for entry in found} == {
+            (entry["pub_key"], entry["priv_key_tweak"]) for entry in expected["outputs"]
+        }, comment
+
+
+@pytest.fixture(scope="module")
+def typed_simple() -> tuple[sp.Receiver, sp.Transaction]:
+    _, data, _ = bip352.receiving_cases()[0]
+    return bip352.typed_receiver(data), bip352.typed_transaction(data)
+
+
+def test_a_receiver_skips_a_transaction_that_spends_future_segwit(
+    typed_simple: tuple[sp.Receiver, sp.Transaction],
+) -> None:
+    receiver, transaction = typed_simple
+    assert len(receiver.scan(transaction)) == 1
+    version_2 = bytes.fromhex("5220") + bytes(32)
+    future = sp.TxInput(sp.Outpoint("ab" * 32, 0), version_2, witness=(bytes(64),))
+    assert receiver.scan(sp.Transaction((*transaction.inputs, future), transaction.outputs)) == []
+
+
+def test_a_receiver_keeps_its_labels_sorted_once() -> None:
+    scan_key, spend_pubkey = bip352.secret_key(1), bip352.public_key(2)
+    receiver = sp.Receiver(sp.Secret(scan_key), spend_pubkey, "tsp", labels=[5, 0, 5])  # type: ignore[arg-type]
+    assert receiver.labels == (0, 5)
+    assert receiver.scan_pubkey == bip352.public_key(1)
+    assert str(receiver.address()) == raw.encode_address(bip352.public_key(1), spend_pubkey, "tsp")
+    labeled = raw.create_labeled_spend_pubkey(spend_pubkey, raw.create_label(scan_key, 5)[0])
+    assert receiver.address(5) == sp.SilentPaymentAddress(bip352.public_key(1), labeled, "tsp")
+
+
+def test_a_receiver_refuses_bad_arguments() -> None:
+    scan_key, spend_pubkey = sp.Secret(bip352.secret_key(1)), bip352.public_key(2)
+    with pytest.raises(sp.InvalidTypeError, match="scan_key must be Secret"):
+        sp.Receiver(bip352.secret_key(1), spend_pubkey, "sp")  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidKeyError, match="zero or not below the group order"):
+        sp.Receiver(sp.Secret(bytes(32)), spend_pubkey, "sp")
+    with pytest.raises(sp.InvalidKeyError, match="not a compressed point"):
+        sp.Receiver(scan_key, b"\x02" + bytes(32), "sp")
+    with pytest.raises(sp.InvalidAddressError, match="hrp must be 'sp' or 'tsp'"):
+        sp.Receiver(scan_key, spend_pubkey, "bc")
+    with pytest.raises(sp.InvalidTypeError, match="labels must be a list or tuple"):
+        sp.Receiver(scan_key, spend_pubkey, "sp", labels={1})  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidArgumentError, match=f"labels must have at most {MAX_LABELS}"):
+        sp.Receiver(scan_key, spend_pubkey, "sp", labels=(0,) * (MAX_LABELS + 1))
+    with pytest.raises(sp.InvalidArgumentError, match=r"labels\[1\] must be between"):
+        sp.Receiver(scan_key, spend_pubkey, "sp", labels=(0, -1))
+    with pytest.raises(sp.InvalidTypeError, match=r"labels\[0\] must be int"):
+        sp.Receiver(scan_key, spend_pubkey, "sp", labels=("1",))  # type: ignore[arg-type]
+
+
+def test_an_address_needs_a_label_of_the_receiver() -> None:
+    receiver = sp.Receiver(sp.Secret(bip352.secret_key(1)), bip352.public_key(2), "sp", (1,))
+    with pytest.raises(sp.InvalidLabelError, match="not one of the labels of this receiver"):
+        receiver.address(2)
+    with pytest.raises(sp.InvalidTypeError, match="label must be int"):
+        receiver.address("1")  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidArgumentError, match="label must be between"):
+        receiver.address(-1)
+
+
+def test_scan_takes_a_transaction(typed_simple: tuple[sp.Receiver, sp.Transaction]) -> None:
+    receiver, transaction = typed_simple
+    with pytest.raises(sp.InvalidTypeError, match="transaction must be Transaction"):
+        receiver.scan(transaction.inputs)  # type: ignore[arg-type]
+
+
+def test_a_label_the_scan_was_not_given_is_an_internal_error(
+    typed_simple: tuple[sp.Receiver, sp.Transaction], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver, transaction = typed_simple
+
+    def scan_with_an_unknown_label(*_: object, **__: object) -> list[Found]:
+        return [(bytes(XONLY_PUBKEY_SIZE), bip352.secret_key(1), bip352.public_key(1))]
+
+    monkeypatch.setattr(_receiver, "scan_outputs", scan_with_an_unknown_label)
+    with pytest.raises(sp.InternalError, match="label that was not given"):
+        receiver.scan(transaction)
+
+
+def test_found_outputs_check_their_fields() -> None:
+    output, tweak = bip352.public_key(4)[1:], sp.Secret(bip352.secret_key(3))
+    assert sp.FoundOutput(output, tweak, UINT32_MAX).label == UINT32_MAX
+    with pytest.raises(sp.InvalidArgumentError, match="output must be 32 bytes long"):
+        sp.FoundOutput(output + b"\x00", tweak, None)
+    with pytest.raises(sp.InvalidTypeError, match="tweak must be Secret"):
+        sp.FoundOutput(output, bip352.secret_key(3), None)  # type: ignore[arg-type]
+    with pytest.raises(sp.InvalidArgumentError, match="label must be between"):
+        sp.FoundOutput(output, tweak, UINT32_MAX + 1)
