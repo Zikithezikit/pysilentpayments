@@ -15,7 +15,11 @@ Building, signing and broadcasting transactions, and deriving the scan and spend
 
 ## Installation
 
-Python 3.12 or newer. Until the first release, install from a clone of this repository with `pip install .`. That needs a C++20 compiler; the build downloads the pinned libsecp256k1 sources.
+```bash
+pip install pysilentpayments
+```
+
+Python 3.12 or newer. There are wheels for Linux (manylinux and musllinux) on x86_64 and aarch64, macOS on x86_64 and arm64, and Windows on x64 and ARM64: one for CPython 3.12 and newer, and one each for free-threaded CPython 3.14 and 3.15. Anywhere else pip builds from the sdist, which carries the libsecp256k1 sources and needs a C++20 compiler and CMake 3.25 or newer.
 
 ## Quickstart
 
