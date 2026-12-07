@@ -114,7 +114,7 @@ Every exception is a subclass of `SilentPaymentsError`. Those for bad arguments 
 
 ## Security
 
-Every operation on a secret key happens in libsecp256k1, and secret keys are multiplied in constant time. The candidate outputs of a light client multiply the generator by `t_k` in variable time, as libsecp256k1's own scanning does with the same value. Python cannot wipe memory, though: a key passed in as `bytes`, and the bytes inside a `Secret`, stay in memory until it is reused. [SECURITY.md](SECURITY.md) says how to report a vulnerability.
+Every operation on a secret key happens in libsecp256k1, and secret keys are multiplied in constant time. The candidate outputs of a light client multiply the generator by `t_k` in variable time, as libsecp256k1's own scanning does with the same value. Python cannot wipe memory, though: a key passed in as `bytes`, and the bytes inside a `Secret`, stay in memory until it is reused. [SECURITY.md](SECURITY.md) has the threat model and says how to report a vulnerability.
 
 ## Documentation
 
