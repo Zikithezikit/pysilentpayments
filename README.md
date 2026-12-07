@@ -119,6 +119,7 @@ Every operation on a secret key happens in libsecp256k1, and secret keys are mul
 ## Documentation
 
 - [docs/api.md](docs/api.md) describes every public name.
+- [docs/benchmarks.md](docs/benchmarks.md) compares the speed with the BIP's reference implementation.
 - [CHANGELOG.md](CHANGELOG.md) lists the changes.
 - [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test.
 
