@@ -4,6 +4,8 @@ The names at the top level of `pysilentpayments` form the typed API. The module 
 
 Every function checks its arguments before it does any work and raises one of the exceptions listed at the end. The types are frozen dataclasses with `__slots__`, and they check their fields when they are created.
 
+Every function can be called from many threads at once, on free-threaded Python too. The functions that call libsecp256k1 release the GIL while it runs.
+
 ## Constants
 
 | Name | Value | Meaning |

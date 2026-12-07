@@ -70,5 +70,9 @@ Nothing is released yet.
   `InvalidAddressError`, `InvalidInputError`, `NoEligibleInputsError`,
   `RecipientLimitError`, `OutputCreationError` and `InternalError`. Argument
   errors are also `TypeError` or `ValueError`.
+- Every function can be called from many threads at once, also on
+  free-threaded Python. The functions that call libsecp256k1 release the GIL
+  while it runs.
+- A threat model in `SECURITY.md`.
 - `docs/benchmarks.md`: timings against the BIP's reference implementation,
   and the scan of a transaction that fills a block.
