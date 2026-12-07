@@ -1,6 +1,6 @@
 # Tests on every platform, libsecp256k1's own tests, coverage of the C++ core,
-# the tests under sanitizers, a short fuzz run, the sdist and the wheels. The
-# lint and analyzer gate is in static-analysis.yml.
+# the tests under sanitizers, a short fuzz run, and the sdist and wheels
+# (build.yml). The lint and analyzer gate is in static-analysis.yml.
 name: CI
 
 on:
@@ -130,77 +130,15 @@ jobs:
       - name: Fuzz
         run: scripts/fuzz.sh 60
 
-  sdist:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
-      # The sdist carries the libsecp256k1 sources, so a build from it needs
-      # no network.
-      - name: Fetch libsecp256k1
-        run: python scripts/fetch_secp256k1.py
-      - name: Build the sdist
-        run: |
-          python -m pip install build==1.6.1
-          python -m build --sdist
-      - name: Check what is in it
-        run: |
-          tar -tzf dist/*.tar.gz > files.txt
-          grep -q '/extern/secp256k1/src/secp256k1.c$' files.txt
-          grep -q '/THIRD_PARTY_LICENSES.md$' files.txt
-          ! grep -E '^[^/]+/(\.github/|AGENTS\.md$|CLAUDE\.md$)' files.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: sdist
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  # Built from the sdist, not from the checkout, so the file users compile from
-  # is the one that is tested. cibuildwheel runs the test suite on each wheel.
-  wheels:
-    name: wheels (${{ matrix.os }})
-    needs: sdist
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-26.04-arm
-          - macos-15-intel
-          - macos-latest
-          - windows-latest
-          - windows-11-arm
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: sdist
-          path: dist
-      - name: Unpack the sdist
-        shell: bash
-        run: |
-          mkdir sdist
-          tar -xzf dist/*.tar.gz --strip-components=1 -C sdist
-      - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
-        with:
-          package-dir: sdist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: wheels-${{ matrix.os }}
-          path: wheelhouse/*.whl
-          if-no-files-found: error
+  # The sdist and the wheels, as a release builds them.
+  build:
+    uses: $/.github/workflows/build.yml
 
   # One check for branch protection to require.
   passed:
     name: CI passed
     if: always()
-    needs: [test, secp256k1, coverage, sanitizers, fuzz, sdist, wheels]
+    needs: [test, secp256k1, coverage, sanitizers, fuzz, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
