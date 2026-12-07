@@ -1,0 +1,150 @@
+# Tests on every platform, libsecp256k1's own tests, coverage of the C++ core,
+# the tests under sanitizers, a short fuzz run, and the sdist and wheels
+# (build.yml). The lint and analyzer gate is in static-analysis.yml.
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The oldest supported version, the newest, and the newest free-threaded one.
+        python: ['3.12', '3.x', '3.15t']
+        include:
+          - os: ubuntu-latest
+            python: '3.14t'
+    defaults:
+      run:
+        # PowerShell splits -Ckey.with.dots=value into two arguments.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Build and install
+        run: >-
+          python -m pip install .
+          -Cbuild-dir=build/ci
+          -Ccmake.define.PYSP_WERROR=ON
+          -Ccmake.define.PYSP_BUILD_TESTS=ON
+      - name: C++ tests
+        run: ctest --test-dir build/ci --build-config Release --output-on-failure
+      - name: Fetch the BIP-352 vectors and reference
+        run: python scripts/fetch_vectors.py
+      - name: Python tests
+        run: python -m pytest
+
+  # The library's own suite, built with the modules and compiler flags the
+  # package uses (cmake/Secp256k1.cmake).
+  secp256k1:
+    name: libsecp256k1 tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Configure
+        run: cmake -S . -B build/secp256k1 -DCMAKE_BUILD_TYPE=Release -DPYSP_SECP256K1_TESTS=ON
+      - name: Build
+        run: cmake --build build/secp256k1 --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build/secp256k1 --build-config Release --output-on-failure --parallel 4
+
+  # Line coverage of the C++ core by the C++ tests, at least 95 percent.
+  coverage:
+    name: C++ coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Install gcovr
+        run: python -m pip install "$(grep '^gcovr==' requirements-dev.txt)"
+      - name: Coverage
+        run: scripts/coverage.sh
+
+  # The Python test suite against a build with AddressSanitizer,
+  # UndefinedBehaviorSanitizer and leak checking.
+  sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Python tests under sanitizers
+        run: scripts/sanitize.sh
+
+  # Each libFuzzer harness for a minute, from an empty corpus. That catches a
+  # harness that no longer builds or a property that fails early; the long
+  # runs before a release are made by hand (CONTRIBUTING.md).
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Fuzz
+        run: scripts/fuzz.sh 60
+
+  # The sdist and the wheels, as a release builds them.
+  build:
+    uses: $/.github/workflows/build.yml
+
+  # One check for branch protection to require.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [test, secp256k1, coverage, sanitizers, fuzz, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        run: |
+          echo "$RESULTS"
+          ! echo "$RESULTS" | grep -Eq 'failure|cancelled|skipped'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

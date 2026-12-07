@@ -1,0 +1,122 @@
+# The gate (scripts/check.sh: ruff, clang-format, the coding-standard checker,
+# clang-tidy, cppcheck, mypy, tests), CodeQL, zizmor and pip-audit. Every one of
+# them must report nothing (CODING_STANDARD.md, rule 10).
+name: static analysis
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+  schedule:
+    # Daily at 04:17 UTC. New CodeQL queries and new advisories arrive without
+    # a change here. GitHub runs schedules from the default branch only.
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    # Pinned, so that the analyzers are the versions CONTRIBUTING.md names.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cppcheck
+      - name: Install dev dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Tool versions
+        run: |
+          clang-format-21 --version
+          clang-tidy-21 --version
+          cppcheck --version
+      - name: scripts/check.sh
+        run: scripts/check.sh
+        env:
+          CLANG_FORMAT: clang-format-21
+          CLANG_TIDY: clang-tidy-21
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # To upload the results to code scanning.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: manual
+          - language: python
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: matrix.language == 'c-cpp'
+        with:
+          python-version: '3.12'
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+          # libsecp256k1 is compiled in the traced build; its findings belong upstream.
+          config: |
+            paths-ignore:
+              - extern
+      - name: Build
+        if: matrix.language == 'c-cpp'
+        run: python -m pip install . -Cbuild-dir=build/codeql
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          # Fail the job on a finding instead of uploading it to code scanning.
+          advanced-security: false
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      # The package has no runtime dependencies; these are the build and test tools.
+      - uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
+        with:
+          inputs: requirements-dev.txt

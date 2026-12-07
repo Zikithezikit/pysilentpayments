@@ -24,3 +24,6 @@ crash-*
 leak-*
 timeout-*
 oom-*
+
+# libsecp256k1 sources, fetched by scripts/fetch_secp256k1.py
+extern/secp256k1/

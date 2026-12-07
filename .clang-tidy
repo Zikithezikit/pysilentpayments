@@ -1,0 +1,42 @@
+# Zero findings is the rule (CODING_STANDARD.md, rule 10). A check is disabled
+# only with a reason.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -modernize-use-trailing-return-type,
+  -portability-avoid-pragma-once,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-magic-numbers
+# bugprone-easily-swappable-parameters: byte spans of the same type are the
+#   normal shape of this API; sizes are checked at run time instead.
+# cppcoreguidelines-pro-bounds-constant-array-index and
+#   pro-bounds-array-to-pointer-decay: they ask for gsl::at and gsl::span. We
+#   index std::array and std::span with bounds validated beforehand.
+# modernize-use-trailing-return-type: style only.
+# portability-avoid-pragma-once: rule 8 of the standard picks #pragma once.
+# readability-identifier-length: short names such as n, k and m follow BIP-352.
+# magic-numbers: sizes and limits are named constants by rule (AGENTS.md), and
+#   the check also flags every literal in a hash round table.
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'src/(core|bindings)/'
+CheckOptions:
+  readability-function-size.LineThreshold: 60
+  readability-function-size.StatementThreshold: 800
+  readability-function-size.BranchThreshold: 30
+  readability-function-size.ParameterThreshold: 8
+  readability-function-size.NestingThreshold: 4
+  readability-function-cognitive-complexity.Threshold: 25
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
