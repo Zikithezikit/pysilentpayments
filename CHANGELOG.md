@@ -70,3 +70,5 @@ Nothing is released yet.
   `InvalidAddressError`, `InvalidInputError`, `NoEligibleInputsError`,
   `RecipientLimitError`, `OutputCreationError` and `InternalError`. Argument
   errors are also `TypeError` or `ValueError`.
+- `docs/benchmarks.md`: timings against the BIP's reference implementation,
+  and the scan of a transaction that fills a block.

@@ -169,6 +169,18 @@ run each one for at least 30 minutes:
 CC=clang-21 CXX=clang++-21 scripts/fuzz.sh 1800
 ```
 
+## Benchmarks
+
+`tools/benchmark.py` times the typed API against the BIP's reference
+implementation on cases of the BIP-352 vectors, after checking that both give
+the same result, and prints the machine it ran on. Run it on an idle machine:
+
+```bash
+python tools/benchmark.py --worst-case
+```
+
+[docs/benchmarks.md](docs/benchmarks.md) has the results of one run.
+
 ## Licensing
 
 pysilentpayments is licensed under MIT OR Apache-2.0, at the user's option.
