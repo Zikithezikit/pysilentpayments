@@ -181,6 +181,37 @@ python tools/benchmark.py --worst-case
 
 [docs/benchmarks.md](docs/benchmarks.md) has the results of one run.
 
+## Releasing
+
+A release is a tag `v<version>` on `main`, where `<version>` is the version
+in `pyproject.toml`: `1.0.0` for a final release, `1.0.0rc1` for a release
+candidate.
+
+1. On `dev`, set the version in `pyproject.toml` and rename `## Unreleased`
+   in `CHANGELOG.md` to `## <version> - <YYYY-MM-DD>`. The text of that
+   section becomes the release notes.
+2. Run each fuzz harness for 30 minutes (see Fuzzing).
+3. Merge `dev` into `main` with a pull request and a merge commit, so that
+   the two branches keep one history.
+4. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag -a v1.0.0rc1 -m "pysilentpayments 1.0.0rc1"
+   git push origin v1.0.0rc1
+   ```
+
+`.github/workflows/release.yml` checks that the tag is on `main` and matches
+the version, builds and tests the sdist and the wheels as CI does
+(`scripts/check_dists.py` checks that all 24 wheels are there), attests their
+build provenance and makes a GitHub release with the notes, `SHA256SUMS` and
+the provenance bundle. Then it uploads a release candidate to TestPyPI and a
+final release to PyPI, through Trusted Publishing, which also gives every
+file a PEP 740 attestation. The uploads run in the GitHub environments
+`testpypi` and `pypi`, which accept only `v*` tags. Each index needs a
+Trusted Publisher for project `pysilentpayments`, owner `Zikithezikit`,
+repository `pysilentpayments`, workflow `release.yml` and the environment of
+the same name.
+
 ## Licensing
 
 pysilentpayments is licensed under MIT OR Apache-2.0, at the user's option.

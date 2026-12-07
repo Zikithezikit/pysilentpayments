@@ -154,3 +154,9 @@ recorded at another commit. Build and test tools are pinned to exact
 versions, GitHub Actions to commit hashes, and the BIP-352 vectors and
 reference code to SHA-256 hashes. CI builds the wheels from the sdist. The
 package has no runtime dependencies.
+
+A release is built by GitHub Actions from a tag on `main` and uploaded to PyPI
+through Trusted Publishing, so no upload token exists, and PyPI shows a PEP
+740 attestation for every file. The GitHub release has `SHA256SUMS` and a
+build provenance attestation for every file, which
+`gh attestation verify <file> --repo Zikithezikit/pysilentpayments` checks.
