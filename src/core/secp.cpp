@@ -70,6 +70,13 @@ public:
 
     [[nodiscard]] bool clean() const noexcept { return illegal_calls() == before_; }
 
+    // What to return for a failure under this guard. If the callback fired
+    // too, a check of ours is missing, and that outranks the reason the
+    // library gave.
+    [[nodiscard]] Status outcome(Status status) const noexcept {
+        return clean() ? status : Status::Internal;
+    }
+
 private:
     [[nodiscard]] static std::uint64_t illegal_calls() noexcept {
         return g_context.illegal_calls.load(std::memory_order_relaxed);
@@ -132,13 +139,13 @@ private:
                                 std::span<std::uint8_t, TWEAK_SIZE> label_tweak) noexcept {
     const CallGuard guard;
     if (secp256k1_ec_seckey_verify(g_context.ctx, scan_key.data()) != 1) {
-        return Status::InvalidSecretKey;
+        return guard.outcome(Status::InvalidSecretKey);
     }
     secp256k1_silentpayments_label parsed{};
     // With a valid scan key this fails only if the hash is not a valid scalar.
     if (secp256k1_silentpayments_recipient_label_create(g_context.ctx, &parsed, label_tweak.data(),
                                                         scan_key.data(), m) != 1) {
-        return Status::InvalidLabel;
+        return guard.outcome(Status::InvalidLabel);
     }
     if (secp256k1_silentpayments_recipient_label_serialize(g_context.ctx, label.data(), &parsed) !=
         1) {
@@ -380,7 +387,7 @@ template <typename T>
     }
     const CallGuard guard;
     if (const Status status = prepare_sender(inputs, arrays); status != Status::Ok) {
-        return status;
+        return guard.outcome(status);
     }
     // The library takes a null pointer, not an empty array, for a kind of key
     // that does not occur.
@@ -392,7 +399,7 @@ template <typename T>
             g_context.ctx, arrays.output_ptrs.data(), arrays.recipient_ptrs.data(),
             arrays.recipient_ptrs.size(), inputs.smallest_outpoint.data(), keypairs,
             arrays.keypair_ptrs.size(), seckeys, arrays.seckey_ptrs.size()) != 1) {
-        return Status::OutputCreationFailed;
+        return guard.outcome(Status::OutputCreationFailed);
     }
     if (const Status status = serialize_outputs(outputs, arrays); status != Status::Ok) {
         return status;
@@ -663,7 +670,7 @@ const unsigned char* lookup_label(const unsigned char* label33, const void* cont
     secp256k1_pubkey spend_pubkey{};
     if (const Status status = prepare_scan(inputs, table, arrays, spend_pubkey);
         status != Status::Ok) {
-        return status;
+        return guard.outcome(status);
     }
     if (const Status status = run_scan(inputs, table, arrays, spend_pubkey, found_count);
         status != Status::Ok) {
@@ -746,7 +753,7 @@ inline constexpr std::size_t TWEAK_DATA_SCRATCH_PADDING =
     bool has_sum = false;
     if (const Status status = sum_input_pubkeys(input_pubkeys, point, has_sum, scratch);
         status != Status::Ok || !has_sum) {
-        return status;
+        return guard.outcome(status);
     }
     // BIP-352, "Scanning": input_hash = hash_BIP0352/Inputs(outpoint_L || A).
     std::array<std::uint8_t, OUTPOINT_SIZE + COMPRESSED_PUBKEY_SIZE> message{};
@@ -765,7 +772,7 @@ inline constexpr std::size_t TWEAK_DATA_SCRATCH_PADDING =
     // not a valid scalar, which prevouts_summary_create treats the same as a
     // sum at infinity: the transaction is not a silent payment.
     if (secp256k1_ec_pubkey_tweak_mul(g_context.ctx, &point, input_hash.data()) != 1) {
-        return Status::Ok;
+        return guard.outcome(Status::Ok);
     }
     if (const Status status = serialize_pubkey(tweak_data, point); status != Status::Ok) {
         return status;
@@ -838,18 +845,18 @@ int copy_compressed_point(unsigned char* output, const unsigned char* x32, const
     const CallGuard guard;
     secp256k1_pubkey tweak_point{};
     if (!parse_pubkey(tweak_point, tweak_data)) {
-        return Status::InvalidPublicKey;
+        return guard.outcome(Status::InvalidPublicKey);
     }
     secp256k1_pubkey candidate{};
     for (std::size_t i = 0; i < count; ++i) {
         const auto key =
             spend_pubkeys.subspan(i * COMPRESSED_PUBKEY_SIZE).first<COMPRESSED_PUBKEY_SIZE>();
         if (!parse_pubkey(candidate, key)) {
-            return Status::InvalidPublicKey;
+            return guard.outcome(Status::InvalidPublicKey);
         }
     }
     if (secp256k1_ec_seckey_verify(g_context.ctx, scan_key.data()) != 1) {
-        return Status::InvalidSecretKey;
+        return guard.outcome(Status::InvalidSecretKey);
     }
     if (const Status status = make_t_k(scan_key, tweak_point, k, t_k); status != Status::Ok) {
         return status;
@@ -883,7 +890,7 @@ Status check_public_key(PublicKeyView key) noexcept {
     const CallGuard guard;
     secp256k1_pubkey parsed{};
     if (!parse_pubkey(parsed, key)) {
-        return Status::InvalidPublicKey;
+        return guard.outcome(Status::InvalidPublicKey);
     }
     if (!guard.clean()) {
         return Status::Internal;
@@ -900,7 +907,7 @@ Status create_public_key(SecretKeyView secret_key,
     secp256k1_pubkey point{};
     // Fails only for a key that is zero or not below the group order.
     if (secp256k1_ec_pubkey_create(g_context.ctx, &point, secret_key.data()) != 1) {
-        return Status::InvalidSecretKey;
+        return guard.outcome(Status::InvalidSecretKey);
     }
     if (const Status status = serialize_pubkey(public_key, point); status != Status::Ok) {
         return status;
@@ -935,17 +942,17 @@ Status create_labeled_spend_pubkey(
     const CallGuard guard;
     secp256k1_pubkey spend{};
     if (!parse_pubkey(spend, spend_pubkey)) {
-        return Status::InvalidPublicKey;
+        return guard.outcome(Status::InvalidPublicKey);
     }
     secp256k1_silentpayments_label parsed_label{};
     if (secp256k1_silentpayments_recipient_label_parse(g_context.ctx, &parsed_label,
                                                        label.data()) != 1) {
-        return Status::InvalidLabel;
+        return guard.outcome(Status::InvalidLabel);
     }
     secp256k1_pubkey labeled{};
     if (secp256k1_silentpayments_recipient_create_labeled_spend_pubkey(
             g_context.ctx, &labeled, &spend, &parsed_label) != 1) {
-        return Status::PointAtInfinity;
+        return guard.outcome(Status::PointAtInfinity);
     }
     if (const Status status = serialize_pubkey(labeled_spend_pubkey, labeled);
         status != Status::Ok) {
