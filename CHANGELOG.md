@@ -76,3 +76,6 @@ Nothing is released yet.
 - A threat model in `SECURITY.md`.
 - `docs/benchmarks.md`: timings against the BIP's reference implementation,
   and the scan of a transaction that fills a block.
+- Releases are uploaded to PyPI through Trusted Publishing, with a PEP 740
+  attestation for every file. The GitHub release has `SHA256SUMS` and a build
+  provenance attestation for every file.
