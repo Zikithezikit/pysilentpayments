@@ -5,8 +5,7 @@ weakness in it accordingly.
 
 ## Supported versions
 
-There is no release yet. From 1.0.0 on, the latest release gets security
-fixes.
+The latest release gets security fixes.
 
 ## Reporting a vulnerability
 
